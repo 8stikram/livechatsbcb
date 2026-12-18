@@ -327,11 +327,11 @@ describe('party games', () => {
     const [nono, lulu] = sessions as [SessionResponse, SessionResponse];
     a.send(JSON.stringify({ t: 'game-start', kind: 'dub' }));
     const lobby = await a.gameWhere((game) => game.phase === 'lobby' && game.kind === 'dub', 'dub lobby');
-    const look = { skin: 1, hair: 2, eyes: 3, mouth: 4, hat: 99, shirt: 0 };
+    const look = { head: 2, nose: 3, skin: 1, hair: 2, eyes: 3, mouth: 4, hat: 99, shirt: 0 };
     a.send(JSON.stringify({ t: 'game-look', gameId: lobby.id, look: { ...look, hat: 15 } }));
     const dressed = await b.gameWhere((game) => game.looks[nono.memberId] !== undefined, 'look kept');
     // A part out of range is brought back to the last one.
-    expect(dressed.looks[nono.memberId]).toEqual({ ...look, hat: 7 });
+    expect(dressed.looks[nono.memberId]).toEqual({ ...look, hat: 8 });
     b.send(JSON.stringify({ t: 'game-join', gameId: lobby.id }));
     await a.gameWhere((game) => game.players.length === 2, 'two in');
     // Only whoever runs the lobby picks how many videos: 2 here, one per player.

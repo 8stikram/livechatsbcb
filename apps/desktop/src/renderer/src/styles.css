@@ -6475,6 +6475,8 @@ html.calm body::before {
 .dub-arrow:active { transform: scale(0.9); }
 .dub-collect { display: grid; gap: 14px; }
 .dub-editor.is-compact { padding-top: 10px; border-top: 1px solid rgb(255 255 255 / 10%); }
+.dub-editor.is-compact .dub-parts { grid-template-columns: repeat(2, auto); column-gap: 16px; }
+.dub-editor.is-compact .dub-parts li { grid-template-columns: 58px 28px 104px 28px; }
 .dub-collect-main { display: grid; gap: 10px; }
 .dub-video { width: 100%; min-width: min(100%, 420px); aspect-ratio: 16 / 9; object-fit: contain; max-height: 42vh; border-radius: 14px; background: #000; display: block; }
 .dub-screen { width: 100%; }

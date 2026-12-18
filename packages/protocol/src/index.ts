@@ -438,9 +438,11 @@ export const GAME_ENTRIES_PER_PLAYER: Record<GameKind, number> = { joke: 5, ques
 
 // Doublage: the passage of each video, and the little character each player makes, from ready-made parts.
 export const MAX_DUB_CLIP_MS = 15_000;
-export const DUB_LOOK_PARTS = { skin: 6, hair: 8, eyes: 6, mouth: 5, hat: 8, shirt: 8 } as const;
+export const DUB_LOOK_PARTS = { head: 6, skin: 8, hair: 9, eyes: 8, nose: 6, mouth: 7, hat: 9, shirt: 8 } as const;
 export type DubLookPart = keyof typeof DUB_LOOK_PARTS;
 export const DubLookSchema = z.object({
+  head: z.number().int().min(0).max(15).default(0),
+  nose: z.number().int().min(0).max(15).default(0),
   skin: z.number().int().min(0).max(15),
   hair: z.number().int().min(0).max(15),
   eyes: z.number().int().min(0).max(15),

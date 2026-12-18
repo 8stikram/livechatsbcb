@@ -264,6 +264,8 @@ const shuffle = <Item>(items: Item[]): Item[] => {
 const pickOne = <Item>(items: Item[]): Item => items[Math.floor(Math.random() * items.length)]!;
 
 export const randomLook = (): DubLook => ({
+  head: Math.floor(Math.random() * DUB_LOOK_PARTS.head),
+  nose: Math.floor(Math.random() * DUB_LOOK_PARTS.nose),
   skin: Math.floor(Math.random() * DUB_LOOK_PARTS.skin),
   hair: Math.floor(Math.random() * DUB_LOOK_PARTS.hair),
   eyes: Math.floor(Math.random() * DUB_LOOK_PARTS.eyes),

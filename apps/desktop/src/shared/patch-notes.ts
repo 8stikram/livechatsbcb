@@ -9,7 +9,7 @@ export const PATCH_NOTES: PatchNote[] = [
       'Nouveau jeu, Doublage : chacun met une vidéo (bibliothèque ou PC) et choisit un passage de 15 s',
       'Doublage : tout le monde double en même temps au micro, avec un décompte 3-2-1, la voix d’origine très basse et une barre qui montre quand ça parle. Une prise ratée se refait une fois',
       'Doublage : un nouveau présentateur, Coco le perroquet doubleur, dans sa cabine d’enregistrement',
-      'Doublage : chacun se fait un petit perso en quelques clics (ou au hasard). Pendant le visionnage, il bouge la bouche avec ta voix',
+      'Doublage : chacun se fait un perso bien moche en quelques clics (ou au hasard) : 6 formes de tête, nez, yeux, bouches, cheveux, chapeaux. Pendant le visionnage, il bouge la bouche avec ta voix',
       'Doublage : on regarde les doublages un par un, puis 30 s pour voter pour le meilleur de chaque vidéo. Le chef choisit le nombre de manches, une vidéo tirée au hasard par manche',
     ],
   },
