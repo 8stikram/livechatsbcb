@@ -4,8 +4,9 @@ import { boum } from './personas/boum';
 import { chrono } from './personas/chrono';
 import { insp } from './personas/insp';
 import { micro } from './personas/micro';
+import { coco } from './personas/coco';
 
-export type PersonaId = 'insp' | 'micro' | 'boum' | 'boule' | 'chrono';
+export type PersonaId = 'insp' | 'micro' | 'boum' | 'boule' | 'chrono' | 'coco';
 export type Mood = 'repos' | 'louche' | 'rire' | 'victoire' | 'decu' | 'surprise';
 /** A particle effect, exactly as written in the persona files (type + free options). */
 export type FxSpec = { type: string; [key: string]: unknown };
@@ -28,7 +29,7 @@ export type Persona = {
   moodMs: number;
 };
 
-export const PERSONAS: Record<PersonaId, Persona> = { insp, micro, boum, boule, chrono };
+export const PERSONAS: Record<PersonaId, Persona> = { insp, micro, boum, boule, chrono, coco };
 
 const PERSONA_OF_GAME: Record<GameKind, PersonaId> = {
   undercover: 'insp',
@@ -36,6 +37,7 @@ const PERSONA_OF_GAME: Record<GameKind, PersonaId> = {
   question: 'boum',
   who: 'boule',
   guess: 'chrono',
+  dub: 'coco',
 };
 
 export function personaOf(kind: GameKind): Persona {

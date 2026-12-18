@@ -6216,6 +6216,7 @@ html.calm body::before {
 .game-card.card-boum h3 { font: 400 21px/1.1 'Archivo Black', 'Geist Variable', sans-serif; }
 .game-card.card-boule h3 { font: 700 20px/1.15 'Cinzel Decorative', 'Cinzel', Georgia, serif; }
 .game-card.card-chrono h3 { font: 400 30px/1 'Bebas Neue', 'Geist Variable', sans-serif; letter-spacing: 0.06em; }
+.game-card.card-coco h3 { font: 400 21px/1.1 'Archivo Black', 'Geist Variable', sans-serif; }
 
 .poll-banner.game-invite {
   display: grid;
@@ -6453,3 +6454,68 @@ html.calm body::before {
   max-height: 140px;
   padding: 4px 4px 12px;
 }
+
+/* Doublage: the character, choosing the passage, the microphone, and watching the dubs. */
+.dub-character { width: 96px; height: 108px; display: block; overflow: visible; }
+.dub-character.is-big { width: 170px; height: 192px; filter: drop-shadow(0 10px 18px rgb(0 0 0 / 35%)); }
+.dub-lobby { display: grid; gap: 12px; justify-items: center; }
+.dub-rounds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+.dub-editor { display: flex; gap: 18px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.dub-editor-stage { display: grid; gap: 8px; justify-items: center; }
+.dub-parts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dub-parts li { display: grid; grid-template-columns: 74px 30px 130px 30px; align-items: center; gap: 6px; }
+.dub-part-label { font-size: 12px; opacity: 0.7; }
+.dub-part-name { text-align: center; font-weight: 600; font-size: 13px; }
+.dub-arrow {
+  width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgb(255 255 255 / 18%);
+  background: rgb(255 255 255 / 8%); color: inherit; cursor: pointer; font-size: 18px; line-height: 1; font-weight: 800;
+  transition: transform 120ms cubic-bezier(0.2, 0, 0, 1), background 120ms;
+}
+.dub-arrow:hover { background: color-mix(in srgb, var(--accent, #ff7a59) 40%, transparent); }
+.dub-arrow:active { transform: scale(0.9); }
+.dub-collect { display: grid; gap: 14px; }
+.dub-editor.is-compact { padding-top: 10px; border-top: 1px solid rgb(255 255 255 / 10%); }
+.dub-collect-main { display: grid; gap: 10px; }
+.dub-video { width: 100%; min-width: min(100%, 420px); aspect-ratio: 16 / 9; object-fit: contain; max-height: 42vh; border-radius: 14px; background: #000; display: block; }
+.dub-screen { width: 100%; }
+.dub-passage { display: grid; gap: 8px; }
+.dub-slider { display: grid; gap: 2px; font-size: 13px; }
+.dub-slider input { width: 100%; accent-color: var(--accent, #ff7a59); }
+.dub-screen { position: relative; }
+.dub-count {
+  position: absolute; inset: 0; display: grid; place-items: center; font-size: 120px; font-weight: 900;
+  color: #fff; text-shadow: 0 6px 30px rgb(0 0 0 / 60%); animation: dub-count 1s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;
+}
+@keyframes dub-count { from { transform: scale(1.8); opacity: 0; } 30% { opacity: 1; } to { transform: scale(0.9); opacity: 0.2; } }
+.dub-rec {
+  position: absolute; top: 10px; left: 12px; padding: 3px 10px; border-radius: 999px; background: #e63946; color: #fff;
+  font-weight: 800; font-size: 13px; animation: dub-blink 1s steps(2) infinite;
+}
+@keyframes dub-blink { 50% { opacity: 0.45; } }
+.dub-speech {
+  position: relative; display: flex; gap: 1px; height: 18px; margin-top: 8px; border-radius: 6px; overflow: hidden;
+  background: rgb(255 255 255 / 6%);
+}
+.dub-speech i { flex: 1; background: transparent; }
+.dub-speech i.is-talk { background: var(--accent, #ff7a59); box-shadow: 0 0 8px var(--accent, #ff7a59); }
+.dub-speech-head { position: absolute; top: 0; bottom: 0; width: 3px; background: #fff; border-radius: 2px; transition: left 250ms linear; }
+.dub-controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; justify-content: center; margin-top: 10px; }
+.dub-me { display: flex; align-items: end; gap: 6px; }
+.dub-mic { display: grid; gap: 4px; justify-items: center; font-size: 18px; }
+.dub-mic i {
+  width: 8px; height: 46px; border-radius: 4px; background: rgb(255 255 255 / 10%);
+  background-image: linear-gradient(to top, #8ee6b4 calc(var(--level) * 100%), transparent 0);
+}
+.dub-stage { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: end; }
+.dub-speaker { margin: 0; display: grid; justify-items: center; gap: 4px; animation: dub-in 300ms cubic-bezier(0.175, 0.885, 0.32, 1.275) both; }
+.dub-speaker figcaption { font-weight: 800; font-size: 16px; }
+@keyframes dub-in { from { transform: translateY(24px) scale(0.85); opacity: 0; } }
+.dub-takes { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.dub-take {
+  display: grid; justify-items: center; gap: 4px; padding: 10px 12px; border-radius: 16px; min-width: 120px;
+  background: rgb(255 255 255 / 6%); border: 2px solid transparent; transition: border-color 160ms, transform 160ms;
+}
+.dub-take.is-mine { border-color: var(--accent, #ff7a59); }
+.dub-take.is-winner { border-color: #ffd23f; transform: translateY(-4px); box-shadow: 0 0 22px rgb(255 210 63 / 35%); }
+.dub-take-name { font-weight: 700; }
+.dub-take-actions { display: flex; gap: 6px; }

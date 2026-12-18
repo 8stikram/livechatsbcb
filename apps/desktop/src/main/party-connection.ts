@@ -8,6 +8,7 @@ import {
   WS_TOKEN_PREFIX,
   type Activity,
   type ClientMessage,
+  type DubLook,
   type Game,
   type GameKind,
   type GameReaction,
@@ -168,6 +169,14 @@ export class PartyConnection {
 
   gameReact(gameId: string, emoji: GameReaction): void {
     this.send({ t: 'game-react', gameId, emoji });
+  }
+
+  gameLook(gameId: string, look: DubLook): void {
+    this.send({ t: 'game-look', gameId, look });
+  }
+
+  gameRounds(gameId: string, rounds: number): void {
+    this.send({ t: 'game-rounds', gameId, rounds });
   }
 
   private send(message: ClientMessage): void {

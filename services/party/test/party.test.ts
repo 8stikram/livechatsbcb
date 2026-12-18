@@ -277,15 +277,22 @@ const quickParty = async (names: string[], base = QUICK_BASE) => {
   return { sessions, sockets };
 };
 
-const sendForGame = (session: SessionResponse, gameId: string, caption: string, files: unknown[] = [], base = QUICK_BASE) =>
+const sendForGame = (session: SessionResponse, gameId: string, caption: string, files: unknown[] = [], base = QUICK_BASE, timing = { clipStartMs: 0, durationMs: 2_000 }) =>
   fetch(`${base}/v1/parties/${session.partyId}/media`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...authorized(session) },
-    body: JSON.stringify({ caption, clipStartMs: 0, durationMs: 2_000, files, game: gameId }),
+    body: JSON.stringify({ caption, ...timing, files, game: gameId }),
   });
 
-const uploadForGame = async (session: SessionResponse, gameId: string, bytes: Uint8Array, base = QUICK_BASE): Promise<string> => {
-  const opened = await sendForGame(session, gameId, '', [{ contentType: 'image/png', size: bytes.length, name: 'blague.png' }], base);
+const uploadForGame = async (
+  session: SessionResponse,
+  gameId: string,
+  bytes: Uint8Array,
+  base = QUICK_BASE,
+  file = { contentType: 'image/png', name: 'blague.png' },
+  timing = { clipStartMs: 0, durationMs: 2_000 },
+): Promise<string> => {
+  const opened = await sendForGame(session, gameId, '', [{ ...file, size: bytes.length }], base, timing);
   expect(opened.status).toBe(201);
   const { mediaId } = (await opened.json()) as { mediaId: string };
   const part = await fetch(`${base}/v1/parties/${session.partyId}/media/${mediaId}/parts/1`, {
@@ -314,6 +321,73 @@ const startGame = async (sockets: TestSocket[], kind: string) => {
 };
 
 describe('party games', () => {
+  it('doublage: a video each, everyone dubs it, the dubs play one by one, then a vote per video', async () => {
+    const { sessions, sockets } = await quickParty(['Nono', 'Lulu']);
+    const [a, b] = sockets as [TestSocket, TestSocket];
+    const [nono, lulu] = sessions as [SessionResponse, SessionResponse];
+    a.send(JSON.stringify({ t: 'game-start', kind: 'dub' }));
+    const lobby = await a.gameWhere((game) => game.phase === 'lobby' && game.kind === 'dub', 'dub lobby');
+    const look = { skin: 1, hair: 2, eyes: 3, mouth: 4, hat: 99, shirt: 0 };
+    a.send(JSON.stringify({ t: 'game-look', gameId: lobby.id, look: { ...look, hat: 15 } }));
+    const dressed = await b.gameWhere((game) => game.looks[nono.memberId] !== undefined, 'look kept');
+    // A part out of range is brought back to the last one.
+    expect(dressed.looks[nono.memberId]).toEqual({ ...look, hat: 7 });
+    b.send(JSON.stringify({ t: 'game-join', gameId: lobby.id }));
+    await a.gameWhere((game) => game.players.length === 2, 'two in');
+    // Only whoever runs the lobby picks how many videos: 2 here, one per player.
+    b.send(JSON.stringify({ t: 'game-rounds', gameId: lobby.id, rounds: 1 }));
+    a.send(JSON.stringify({ t: 'game-rounds', gameId: lobby.id, rounds: 2 }));
+    expect((await b.gameWhere((game) => game.chosenRounds === 2, 'two rounds')).chosenRounds).toBe(2);
+    a.send(JSON.stringify({ t: 'game-launch', gameId: lobby.id }));
+    const collect = await b.gameWhere((game) => game.phase === 'collect', 'collect');
+    // Whoever made no character gets one.
+    expect(collect.looks[lulu.memberId]).toBeDefined();
+
+    // A picture is not a video, and the passage is cut to 15 s.
+    const refused = await sendForGame(nono, lobby.id, '', [{ contentType: 'image/png', size: 10, name: 'x.png' }]);
+    expect(refused.status).not.toBe(201);
+    const video = { contentType: 'video/mp4', name: 'film.mp4' };
+    await uploadForGame(nono, lobby.id, testBytes(2_000), QUICK_BASE, video, { clipStartMs: 4_000, durationMs: 20_000 });
+    await uploadForGame(lulu, lobby.id, testBytes(2_000), QUICK_BASE, video, { clipStartMs: 0, durationMs: 3_000 });
+
+    const recording = await a.gameWhere((game) => game.phase === 'write' && game.round === 1, 'first video');
+    expect(recording.rounds).toBe(2);
+    expect(recording.entries).toHaveLength(1);
+    const first = recording.entries[0]!;
+    expect(first.durationMs).toBe(first.ownerId === nono.memberId ? 15_000 : 3_000);
+
+    // Everyone dubs at the same time: a sound, one each.
+    const voice = { contentType: 'audio/wav', name: 'voix.wav' };
+    await uploadForGame(nono, lobby.id, testBytes(1_000), QUICK_BASE, voice);
+    const second = await sendForGame(nono, lobby.id, '', [{ ...voice, size: 10 }]);
+    expect(second.status).not.toBe(201);
+    await uploadForGame(lulu, lobby.id, testBytes(1_000), QUICK_BASE, voice);
+
+    // Then each dub plays, one after the other, for everybody.
+    const show = await a.gameWhere((game) => game.phase === 'show', 'first dub plays');
+    expect(show.showTotal).toBe(2);
+    expect(show.entries).toHaveLength(2);
+    expect(show.entries[0]!.id).toBe(first.id);
+    await a.gameWhere((game) => game.phase === 'show' && game.showIndex === 2, 'second dub plays');
+
+    const vote = await a.gameWhere((game) => game.phase === 'vote', 'vote');
+    expect(vote.entries).toHaveLength(3);
+    // 30 s at once, without waiting for a first vote.
+    expect(vote.voteStarted).toBe(true);
+    a.send(JSON.stringify({ t: 'game-vote', gameId: lobby.id, choice: nono.memberId }));
+    a.send(JSON.stringify({ t: 'game-vote', gameId: lobby.id, choice: lulu.memberId }));
+    b.send(JSON.stringify({ t: 'game-vote', gameId: lobby.id, choice: nono.memberId }));
+    const reveal = await a.gameWhere((game) => game.phase === 'reveal' && game.round === 1, 'reveal');
+    expect(reveal.entries.find((entry) => entry.ownerId === lulu.memberId && entry.id !== first.id)?.votes).toBe(1);
+    // One vote each: a tie, so no bonus.
+    expect(reveal.scores).toMatchObject({ [nono.memberId]: 1, [lulu.memberId]: 1 });
+
+    // The second video, then the end.
+    await a.gameWhere((game) => game.phase === 'write' && game.round === 2, 'second video');
+    const done = await a.gameWhere((game) => game.phase === 'done', 'done', 60_000);
+    expect(done.reason).toBeNull();
+  }, 60_000);
+
   it('opens a lobby: players click to join, the opener launches, and only they can', async () => {
     const { sessions, sockets } = await quickParty(['Nono', 'Lulu', 'Momo', 'Zaza']);
     const [a, b, c, d] = sockets as [TestSocket, TestSocket, TestSocket, TestSocket];

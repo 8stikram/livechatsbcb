@@ -132,6 +132,12 @@ const api: LiveChatApi = {
   sendGameFiles: (gameId) => ipcRenderer.invoke(IpcChannel.SendGameFiles, gameId),
   sendGamePaste: (gameId, paths, bytes, contentType, name) => ipcRenderer.invoke(IpcChannel.SendGamePaste, gameId, paths, bytes, contentType, name),
   sendGameText: (gameId, text) => ipcRenderer.invoke(IpcChannel.SendGameText, gameId, text),
+  gameLook: (gameId, look) => ipcRenderer.invoke(IpcChannel.GameLook, gameId, look),
+  gameRounds: (gameId, rounds) => ipcRenderer.invoke(IpcChannel.GameRounds, gameId, rounds),
+  chooseDubVideo: (from, id) => ipcRenderer.invoke(IpcChannel.ChooseDubVideo, from, id),
+  sendDubVideo: (gameId, ref, clipStartMs, durationMs) => ipcRenderer.invoke(IpcChannel.SendDubVideo, gameId, ref, clipStartMs, durationMs),
+  sendDubTake: (gameId, bytes) => ipcRenderer.invoke(IpcChannel.SendDubTake, gameId, bytes),
+  askMicrophone: () => ipcRenderer.invoke(IpcChannel.AskMicrophone),
   reportLevel: (level) => ipcRenderer.send(IpcChannel.SoundLevel, level),
   onLiveLevel: (listener) => {
     const onLevel = (_event: unknown, level: number) => listener(level);

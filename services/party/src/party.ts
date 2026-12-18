@@ -550,6 +550,16 @@ export class Party extends DurableObject<Env> {
         this.playGame(gameId, (game) => games.setSpicy(game, memberId, on));
         break;
       }
+      case 'game-rounds': {
+        const { gameId, rounds } = message.data;
+        this.playGame(gameId, (game) => games.setRounds(game, memberId, rounds));
+        break;
+      }
+      case 'game-look': {
+        const { gameId, look } = message.data;
+        this.playGame(gameId, (game) => games.setLook(game, memberId, look));
+        break;
+      }
       case 'game-rematch':
         this.rematchGame(message.data.gameId, memberId);
         break;
@@ -1055,6 +1065,9 @@ export class Party extends DurableObject<Env> {
       stock: [],
       spicy: false,
       pair: [],
+      looks: {},
+      showing: null,
+      chosenRounds: 0,
       ...(JSON.parse(raw) as object),
     } as unknown as games.StoredGame;
   }
@@ -1194,6 +1207,8 @@ export class Party extends DurableObject<Env> {
         caption: draft.caption,
         scene: draft.scene,
         textPlace: draft.scene ? draft.textPlace : null,
+        clipStartMs: draft.clipStartMs,
+        durationMs: draft.durationMs,
       }, Date.now(), this.gameScale()),
     );
   }

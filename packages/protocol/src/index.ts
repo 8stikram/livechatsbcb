@@ -418,22 +418,37 @@ export const PollRequestSchema = z.object({
 export type PollRequest = z.infer<typeof PollRequestSchema>;
 
 // Party games. One at a time, played in the app's window, never over a game.
-export const GameKindSchema = z.enum(['joke', 'question', 'who', 'undercover', 'guess']);
+export const GameKindSchema = z.enum(['joke', 'question', 'who', 'undercover', 'guess', 'dub']);
 export type GameKind = z.infer<typeof GameKindSchema>;
 // The lobby comes first: players click to join, then it starts.
-export const GamePhaseSchema = z.enum(['lobby', 'collect', 'write', 'vote', 'reveal', 'done']);
+// Doublage: « show » plays each one's dub of the video, one after the other.
+export const GamePhaseSchema = z.enum(['lobby', 'collect', 'write', 'show', 'vote', 'reveal', 'done']);
 export type GamePhase = z.infer<typeof GamePhaseSchema>;
 export const MAX_GAME_TEXT_LENGTH = 80;
 // Who has to be there to start: guessing among two people, or hiding among them, is no game.
 // Bots count: one person can test any game alone with them.
-export const GAME_MIN_PLAYERS: Record<GameKind, number> = { joke: 3, question: 3, who: 3, undercover: 3, guess: 3 };
+export const GAME_MIN_PLAYERS: Record<GameKind, number> = { joke: 3, question: 3, who: 3, undercover: 3, guess: 3, dub: 2 };
 // The jokes need two pictures before « Valider ».
-export const GAME_MIN_ENTRIES: Record<GameKind, number> = { joke: 2, question: 1, who: 1, undercover: 1, guess: 1 };
+export const GAME_MIN_ENTRIES: Record<GameKind, number> = { joke: 2, question: 1, who: 1, undercover: 1, guess: 1, dub: 1 };
 export const MAX_GAME_BOTS = 6;
 export const isBotId = (id: string): boolean => id.startsWith('bot:');
 // What each player sends at the start: pictures for the jokes, one LiveChat for the others.
 // Undercover: no pictures at the start, one per turn during the game.
-export const GAME_ENTRIES_PER_PLAYER: Record<GameKind, number> = { joke: 5, question: 1, who: 1, undercover: 0, guess: 3 };
+export const GAME_ENTRIES_PER_PLAYER: Record<GameKind, number> = { joke: 5, question: 1, who: 1, undercover: 0, guess: 3, dub: 1 };
+
+// Doublage: the passage of each video, and the little character each player makes, from ready-made parts.
+export const MAX_DUB_CLIP_MS = 15_000;
+export const DUB_LOOK_PARTS = { skin: 6, hair: 8, eyes: 6, mouth: 5, hat: 8, shirt: 8 } as const;
+export type DubLookPart = keyof typeof DUB_LOOK_PARTS;
+export const DubLookSchema = z.object({
+  skin: z.number().int().min(0).max(15),
+  hair: z.number().int().min(0).max(15),
+  eyes: z.number().int().min(0).max(15),
+  mouth: z.number().int().min(0).max(15),
+  hat: z.number().int().min(0).max(15),
+  shirt: z.number().int().min(0).max(15),
+});
+export type DubLook = z.infer<typeof DubLookSchema>;
 
 const GameFileSchema = z.object({ id: z.uuid(), name: z.string(), contentType: MediaContentTypeSchema, size: z.number() });
 export type GameFile = z.infer<typeof GameFileSchema>;
@@ -451,6 +466,9 @@ export const GameEntrySchema = z.object({
   // Only told at the reveal.
   votes: z.number().int().nullable(),
   mine: z.boolean(),
+  // Doublage: the passage of the video to dub.
+  clipStartMs: z.number().int().default(0),
+  durationMs: z.number().int().default(0),
 });
 export type GameEntry = z.infer<typeof GameEntrySchema>;
 
@@ -502,6 +520,10 @@ export const GameSchema = z.object({
   // Question débile: which answer is on screen, out of how many.
   showIndex: z.number().int().default(0),
   showTotal: z.number().int().default(0),
+  // Doublage: everyone's character, by player.
+  looks: z.record(z.string(), DubLookSchema).default({}),
+  // Doublage: how many videos whoever runs the lobby wants played, picked at random among those sent. 0 is all of them.
+  chosenRounds: z.number().int().default(0),
 });
 export type Game = z.infer<typeof GameSchema>;
 
@@ -530,6 +552,8 @@ export const ClientMessageSchema = z.discriminatedUnion('t', [
   // Undercover: whoever runs the lobby picks the trash words only.
   z.object({ t: z.literal('game-spicy'), gameId: z.string(), on: z.boolean() }),
   z.object({ t: z.literal('game-react'), gameId: z.string(), emoji: GameReactionSchema }),
+  z.object({ t: z.literal('game-look'), gameId: z.string(), look: DubLookSchema }),
+  z.object({ t: z.literal('game-rounds'), gameId: z.string(), rounds: z.number().int().min(0).max(8) }),
   z.object({ t: z.literal('ready'), mediaId: z.string() }),
   z.object({ t: z.literal('skip'), mediaId: z.string() }),
   // This PC has stopped showing it. Once nobody is watching any more, the queue moves on.

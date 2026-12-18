@@ -64,5 +64,17 @@ export const GameArt = ({ kind }: { kind: GameKind }) => (
         <text x="130" y="40" className="art-word art-pop is-late">!</text>
       </>
     )}
+    {kind === "dub" && (
+      <>
+        <g className="art-bob">
+          <rect x="62" y="26" width="36" height="62" rx="18" className="art-fill" />
+          <path d="M48 70 q0 34 32 34 q32 0 32 -34" className="art-line" />
+          <line x1="80" y1="104" x2="80" y2="128" className="art-handle" />
+          <rect x="60" y="126" width="40" height="8" rx="4" className="art-hat" />
+        </g>
+        <text x="14" y="52" className="art-word art-pop">bla</text>
+        <text x="116" y="44" className="art-word art-pop is-late">!</text>
+      </>
+    )}
   </svg>
 );

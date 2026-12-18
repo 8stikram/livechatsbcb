@@ -7,7 +7,7 @@ import { PIECE_SETTINGS } from './settings';
 // Scene height (0..400) halfway between each mascot's eyes and mouth, measured on the
 // `yeux` and `bouche` pieces at rest in the running app (persona styles and the owner's
 // piece settings applied). The banner band is centred there so both show.
-const BANNER_FACE_Y: Record<PersonaId, number> = { insp: 114, micro: 150, boum: 131, boule: 119, chrono: 125 };
+const BANNER_FACE_Y: Record<PersonaId, number> = { insp: 114, micro: 150, boum: 131, boule: 119, chrono: 125, coco: 136 };
 
 const MOODS: Mood[] = ['repos', 'louche', 'rire', 'victoire', 'decu', 'surprise'];
 

@@ -1,0 +1,199 @@
+/* Doublage, Coco le perroquet: a dubbing booth. Acoustic foam, a red REC light, parrot green
+   buttons, the takes on strips of the « bande rythmo », Permanent Marker for the handwritten bits. */
+
+.panel.world-coco {
+  --accent: #3ee27e !important;
+  --text: #f4f0ff;
+  --text-soft: #d6cdf0;
+  --text-muted: #a99cc9;
+  --glass: rgb(220 210 255 / 6%);
+  --glass-raised: rgb(220 210 255 / 10%);
+  --glass-hover: rgb(220 210 255 / 15%);
+  --line: rgb(62 226 126 / 22%);
+  --line-bright: rgb(62 226 126 / 50%);
+  --well: rgb(10 6 18 / 60%);
+  --coco-green: #3ee27e;
+  --coco-red: #ff3048;
+  --coco-yellow: #ffd23f;
+  --coco-blue: #2f7bff;
+  --coco-paper: #f4efe2;
+  --coco-title: 'Archivo Black', 'Geist Variable', sans-serif;
+  --coco-hand: 'Permanent Marker', 'Geist Variable', cursive;
+  color: var(--text);
+  font-family: 'Barlow', var(--font);
+  border: 1px solid #3a2c52;
+  background:
+    conic-gradient(from 45deg at 50% 50%, rgb(255 255 255 / 3%) 0 25%, rgb(0 0 0 / 10%) 0 50%, rgb(255 255 255 / 2%) 0 75%, rgb(0 0 0 / 14%) 0) 0 0 / 28px 28px,
+    radial-gradient(70% 50% at 50% 0%, rgb(255 207 122 / 12%), transparent 70%),
+    radial-gradient(120% 90% at 50% 0%, #2c2042 0%, #17101f 60%, #0c0812 100%);
+}
+
+.panel.world-coco .toy-tag {
+  padding: 7px 14px 6px;
+  border-radius: 6px;
+  background: var(--coco-red);
+  color: #fff;
+  font: 800 12px/1 'Barlow', var(--font);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  box-shadow: 0 0 14px rgb(255 48 72 / 45%);
+}
+
+.panel.world-coco .lobby-title h2,
+.panel.world-coco .game-top-title {
+  color: var(--text);
+  font: 400 40px/1 var(--coco-title);
+  letter-spacing: -0.01em;
+  text-shadow: 0 3px 0 #0c0812, 0 0 18px rgb(62 226 126 / 30%);
+}
+
+.panel.world-coco .game-top-title {
+  font-size: 28px;
+}
+
+.panel.world-coco .lobby-title p,
+.panel.world-coco .hint {
+  color: var(--text-soft);
+}
+
+.panel.world-coco .lobby-stage,
+.panel.world-coco .game-banner {
+  border: 3px solid #3a2c52;
+  border-radius: 14px;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 45%), inset 0 0 0 1px rgb(255 255 255 / 6%);
+}
+
+.panel.world-coco .toy-face-ring {
+  background: radial-gradient(circle at 50% 35%, #3a2c52, #120c1c 70%);
+  box-shadow: 0 0 0 3px #4a3a68, 0 5px 0 #08050c;
+}
+
+.panel.world-coco .toy-face.is-me .toy-face-ring {
+  box-shadow: 0 0 0 3px var(--coco-green), 0 5px 0 #08050c, 0 0 16px rgb(62 226 126 / 40%);
+}
+
+.panel.world-coco .toy-face-points {
+  color: var(--coco-yellow);
+  font: 400 18px/1 var(--coco-title);
+}
+
+.panel.world-coco .lobby-status {
+  color: var(--coco-green);
+  font: 400 22px var(--coco-hand);
+}
+
+.panel.world-coco .toy-button {
+  --toy: #1fa653;
+  border-radius: 999px;
+  background: linear-gradient(#4fe07f, #1fa653);
+  box-shadow: 0 5px 0 #136b35, 0 10px 18px rgb(31 166 83 / 30%);
+  color: #fff;
+  font: 400 16px var(--coco-title);
+  text-shadow: 0 2px 0 rgb(0 0 0 / 25%);
+}
+
+.panel.world-coco .toy-button:active:not(:disabled) {
+  box-shadow: 0 1px 0 #136b35;
+}
+
+.panel.world-coco .toy-button.ghost {
+  background: #1d1530;
+  box-shadow: inset 0 0 0 2px #4a3a68, 0 4px 0 #08050c;
+  color: var(--text-soft);
+  text-shadow: none;
+}
+
+.panel.world-coco .toy-button.is-on {
+  background: linear-gradient(#ffe27a, #ffb020);
+  box-shadow: 0 5px 0 #8a5a12;
+  color: #1a1300;
+  text-shadow: none;
+}
+
+/* « Enregistrer »: the big red REC button. */
+.panel.world-coco .toy-button[data-testid='dub-record'] {
+  background: radial-gradient(circle at 35% 30%, #ff7a8a, var(--coco-red) 60%, #b81f37);
+  box-shadow: 0 5px 0 #7a0f20, 0 0 22px rgb(255 48 72 / 45%);
+}
+
+.panel.world-coco .pill.primary {
+  background: var(--coco-green);
+  color: #08200f;
+  font-weight: 800;
+}
+
+.panel.world-coco .game-clock {
+  border: 3px solid #4a3a68;
+  background: #0c0812;
+  color: var(--coco-red);
+  font: 400 30px/1 var(--coco-title);
+  text-shadow: 0 0 12px rgb(255 48 72 / 70%);
+}
+
+.panel.world-coco .game-timer .count {
+  color: var(--coco-yellow);
+  font: 400 13px var(--coco-title);
+  letter-spacing: 0.08em;
+}
+
+.panel.world-coco .game-ask {
+  color: var(--text);
+  font: 700 18px 'Barlow', var(--font);
+}
+
+/* The speech bar: a strip of the « bande rythmo ». */
+.panel.world-coco .dub-speech {
+  border-radius: 4px;
+  background: var(--coco-paper);
+  box-shadow: inset 0 3px 0 #0d0a14, inset 0 -3px 0 #0d0a14;
+}
+
+.panel.world-coco .dub-take,
+.panel.world-coco .game-choice {
+  border: 2px solid #4a3a68;
+  border-radius: 14px;
+  background: linear-gradient(#251b38, #150f20);
+  color: var(--text);
+}
+
+.panel.world-coco .dub-take.is-winner,
+.panel.world-coco .game-choice.is-winner {
+  border-color: var(--coco-yellow);
+  box-shadow: 0 0 18px rgb(255 210 63 / 35%);
+}
+
+.panel.world-coco .toy-title {
+  color: var(--coco-green);
+  font: 400 40px/1 var(--coco-title);
+  text-shadow: 0 3px 0 #0c0812;
+}
+
+.panel.world-coco .podium .avatar {
+  box-shadow: 0 0 0 3px var(--coco-green);
+}
+
+.panel.world-coco .podium-block {
+  border-radius: 10px 10px 0 0;
+  background: linear-gradient(#251b38, #150f20);
+  box-shadow: inset 0 0 0 2px #4a3a68;
+  color: var(--coco-yellow);
+  font-family: var(--coco-title);
+}
+
+.panel.world-coco .podium-step-1 .podium-block {
+  background: linear-gradient(#4fe07f, #1fa653);
+  box-shadow: none;
+  color: #08200f;
+}
+
+.panel.world-coco .round-banner span {
+  border-radius: 12px;
+  background: var(--coco-red);
+  color: #fff;
+  font: 400 52px/1 var(--coco-title);
+  box-shadow: 0 0 30px rgb(255 48 72 / 50%);
+}
+
+.panel.world-coco .reaction-button {
+  background: rgb(220 210 255 / 10%);
+}

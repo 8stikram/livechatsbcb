@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, powerMonitor, screen, shell, systemPreferences, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { z } from 'zod';
 import {
   CloseCode,
@@ -15,6 +15,9 @@ import {
   PollRequestSchema,
   GameKindSchema,
   GameReactionSchema,
+  DubLookSchema,
+  MAX_DUB_CLIP_MS,
+  MIN_DISPLAY_MS,
   type GameReaction,
   MAX_GAME_TEXT_LENGTH,
   MAX_CAPTION_LENGTH,
@@ -41,7 +44,7 @@ import {
   type SessionResponse,
 } from '@livechatsbcb/protocol';
 import {
-  type MelodyCallResult, IpcChannel, isNewerVersion, keyLabel, DEFAULT_SETTINGS, WHEEL_SIZE, type ActionKey, type KeyChange, type ExternalFiles, type IncomingError, type IncomingResult, type ActionResult, type GameSendResult, type GameInviteView, type GameReactionView, type HiddenReason, type IgnoreChoice, type MemberView, type AppState, type DraftMedia, type DraftSlot, type FileMenuAction, type HistoryView, type PickResult, type PlaybackView, type SavedMenuAction, type SceneFile, type SceneResult } from '../shared/ipc';
+  type MelodyCallResult, IpcChannel, isNewerVersion, keyLabel, DEFAULT_SETTINGS, WHEEL_SIZE, type ActionKey, type KeyChange, type ExternalFiles, type IncomingError, type IncomingResult, type ActionResult, type DubVideoChoice, type GameSendResult, type GameInviteView, type GameReactionView, type HiddenReason, type IgnoreChoice, type MemberView, type AppState, type DraftMedia, type DraftSlot, type FileMenuAction, type HistoryView, type PickResult, type PlaybackView, type SavedMenuAction, type SceneFile, type SceneResult } from '../shared/ipc';
 import { registerAppScheme, serveRenderer } from './app-protocol';
 import { loginWithDiscord } from './discord-login';
 import { Library, type SavedFile } from './library';
@@ -68,6 +71,11 @@ import { findLink } from '../shared/links';
 const profile = process.env['LIVECHATSBCB_PROFILE'];
 // For the tests: everything plays as usual, and nothing comes out of the speakers.
 if (process.env['LIVECHATSBCB_SILENT'] === '1') app.on('web-contents-created', (_event, contents) => contents.setAudioMuted(true));
+// The tests have no microphone: Chromium's own fake one, a beep, stands in for it.
+if (process.env['LIVECHATSBCB_FAKE_MIC'] === '1') {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+}
 if (profile) app.setPath('userData', profile);
 
 registerAppScheme();
@@ -2352,15 +2360,19 @@ function start(): void {
     if (typeof gameId === 'string' && parsed.success) connection?.gameReact(gameId, parsed.data);
   });
 
-  const sendForGame = async (gameId: string, files: SavedFile[], caption: string): Promise<ActionResult> => {
+  const sendForGame = async (
+    gameId: string,
+    files: SavedFile[],
+    caption: string,
+    timing: { clipStartMs: number; durationMs: number } = { clipStartMs: 0, durationMs: DEFAULT_DISPLAY_MS },
+  ): Promise<ActionResult> => {
     const session = store.session;
     if (!session) return { ok: false, error: 'unauthorized' };
     gameSending += Math.max(1, files.length);
     publishState();
     const result = await sendFiles(session, files, {
       caption,
-      clipStartMs: 0,
-      durationMs: DEFAULT_DISPLAY_MS,
+      ...timing,
       videoMuted: false,
       soundMuted: false,
       game: gameId,
@@ -2378,6 +2390,8 @@ function start(): void {
     // Devine Vite, round 3: whoever speaks shows one thing at a time, of any kind.
     if (game.kind === 'guess')
       return game.phase === 'write' && game.round === 3 && game.turn === snapshot?.memberId ? { gameId, left: 1, picturesOnly: false } : null;
+    // Doublage: a video at the start, then one dub per video, sent by its own buttons.
+    if (game.kind === 'dub') return null;
     // Undercover: whoever's turn it is posts one picture, a GIF or a video.
     if (game.kind === 'undercover')
       return game.phase === 'write' && game.turn === snapshot?.memberId && gameSending === 0 ? { gameId, left: 1, picturesOnly: false } : null;
@@ -2454,6 +2468,74 @@ function start(): void {
     }
     return sendChosenForGame(room.gameId, chosen);
   });
+
+  // Doublage: the videos picked, seen here to choose the passage, then sent with it.
+  const dubVideos = new Map<string, SavedFile & { mediaId: string }>();
+  const forgetDubVideos = () => {
+    for (const { mediaId } of dubVideos.values()) forgetMediaFile(mediaId);
+    dubVideos.clear();
+  };
+
+  handle(IpcChannel.GameLook, (gameId: unknown, look: unknown) => {
+    const parsed = DubLookSchema.safeParse(look);
+    if (typeof gameId === 'string' && parsed.success) connection?.gameLook(gameId, parsed.data);
+  });
+
+  handle(IpcChannel.GameRounds, (gameId: unknown, rounds: unknown) => {
+    if (typeof gameId === 'string' && typeof rounds === 'number' && Number.isInteger(rounds) && rounds >= 0 && rounds <= 8) connection?.gameRounds(gameId, rounds);
+  });
+
+  handle(IpcChannel.ChooseDubVideo, async (from: unknown, id: unknown): Promise<DubVideoChoice> => {
+    let path: string | null = null;
+    if (from === 'library') path = typeof id === 'string' ? (library.fileById(id)?.path ?? null) : null;
+    else {
+      const extensions = Object.entries(CONTENT_TYPE_BY_EXTENSION)
+        .filter(([, contentType]) => fileKindOf(contentType) === 'video')
+        .map(([extension]) => extension);
+      const picked = await dialog.showOpenDialog(controlWindow, {
+        title: 'Choisir une vidéo à doubler',
+        properties: ['openFile'],
+        filters: [{ name: 'Vidéos', extensions }],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) return { ok: false, error: 'cancelled' };
+      path = picked.filePaths[0]!;
+    }
+    const contentType = path ? contentTypeOf(path) : null;
+    const info = path && (await stat(path).catch(() => null));
+    if (!path || !info) return { ok: false, error: 'not_found' };
+    if (!contentType || fileKindOf(contentType) !== 'video') return { ok: false, error: 'unsupported' };
+    if (info.size === 0) return { ok: false, error: 'empty' };
+    if (info.size > MAX_MEDIA_BYTES) return { ok: false, error: 'too_large' };
+    forgetDubVideos();
+    const shown = registerMediaFile(path, contentType);
+    const ref = randomUUID();
+    dubVideos.set(ref, { path, name: basename(path), size: info.size, contentType, mediaId: shown.id });
+    return { ok: true, ref, url: shown.url, name: basename(path) };
+  });
+
+  handle(IpcChannel.SendDubVideo, async (gameId: unknown, ref: unknown, clipStartMs: unknown, durationMs: unknown): Promise<GameSendResult> => {
+    const game = connection?.current().game;
+    const video = typeof ref === 'string' ? dubVideos.get(ref) : undefined;
+    if (typeof gameId !== 'string' || game?.id !== gameId || game.kind !== 'dub' || game.phase !== 'collect' || !video) return { ok: false, error: 'invalid_request' };
+    if (typeof clipStartMs !== 'number' || typeof durationMs !== 'number') return { ok: false, error: 'invalid_request' };
+    const { mediaId: _mediaId, ...file } = video;
+    return sendForGame(gameId, [file], '', {
+      clipStartMs: Math.max(0, Math.round(clipStartMs)),
+      durationMs: Math.round(Math.min(MAX_DUB_CLIP_MS, Math.max(MIN_DISPLAY_MS, durationMs))),
+    });
+  });
+
+  handle(IpcChannel.SendDubTake, async (gameId: unknown, bytes: unknown): Promise<GameSendResult> => {
+    const game = connection?.current().game;
+    if (typeof gameId !== 'string' || game?.id !== gameId || game.kind !== 'dub' || game.phase !== 'write' || !(bytes instanceof Uint8Array)) return { ok: false, error: 'invalid_request' };
+    const saved = await savePastedImage(bytes, 'audio/wav', 'doublage.wav');
+    if (!saved.ok) return { ok: false, error: saved.error === 'empty' || saved.error === 'too_large' ? saved.error : 'unsupported' };
+    return sendForGame(gameId, [saved.file], '');
+  });
+
+  handle(IpcChannel.AskMicrophone, async (): Promise<boolean> =>
+    process.platform === 'darwin' ? systemPreferences.askForMediaAccess('microphone') : true,
+  );
 
   handle(IpcChannel.SendGameText, (gameId: unknown, text: unknown): Promise<ActionResult> | ActionResult => {
     if (typeof gameId !== 'string' || typeof text !== 'string') return { ok: false, error: 'invalid_request' };

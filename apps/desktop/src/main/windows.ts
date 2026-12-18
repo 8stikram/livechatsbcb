@@ -48,11 +48,22 @@ const lockDown = (window: BrowserWindow): void => {
 // The app's own page may capture a window, and only the one just chosen in it: see allowBackdropCapture.
 const ownCapture = (permission: string, url: string): boolean => permission === 'display-capture' && isOwnPage(url);
 
+// The Doublage records a voice: the app's own page may use the microphone, never the camera.
+const ownMicrophone = (permission: string, url: string, mediaTypes: string[] | undefined): boolean =>
+  permission === 'media' && isOwnPage(url) && (mediaTypes === undefined || mediaTypes.every((type) => type === 'audio'));
+
 export const denyAllPermissions = (): void => {
-  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(ownCapture(permission, contents.getURL())));
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const url = contents.getURL();
+    const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes as string[] | undefined) : undefined;
+    callback(ownCapture(permission, url) || ownMicrophone(permission, url, mediaTypes));
+  });
   // TikTok's player breaks when it is told everything is refused. Being asked for anything real still goes above.
   session.defaultSession.setPermissionCheckHandler(
-    (contents, permission, origin) => origin === TIKTOK_ORIGIN || ownCapture(permission, contents?.getURL() ?? ''),
+    (contents, permission, origin, details) =>
+      origin === TIKTOK_ORIGIN ||
+      ownCapture(permission, contents?.getURL() ?? '') ||
+      (permission === 'media' && details.mediaType !== 'video' && isOwnPage(contents?.getURL() ?? '')),
   );
 };
 

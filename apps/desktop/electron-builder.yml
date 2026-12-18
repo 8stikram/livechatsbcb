@@ -30,6 +30,9 @@ mac:
       arch: universal
   icon: src/renderer/src/assets/logo.png
   category: public.app-category.social-networking
+  # The Doublage game records the player's voice.
+  extendInfo:
+    NSMicrophoneUsageDescription: Le jeu Doublage enregistre ta voix pour doubler les vidéos.
   artifactName: LiveChatSBCB-Mac-${version}.${ext}
   # Apple's signature is paid. This one costs nothing and is what a recent Mac asks for at the very least.
   identity: '-'

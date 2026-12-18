@@ -6,6 +6,7 @@ import type {
   MediaKind,
   MediaLink,
   Member,
+  DubLook,
   Game,
   GameKind,
   GameReaction,
@@ -406,6 +407,7 @@ export type MelodyRoute = 'view' | 'act' | 'preview' | 'covers';
 export type MelodyCallResult = { ok: true; data: unknown } | { ok: false; error: ActionError };
 
 export type GameSendResult = ActionResult | { ok: false; error: 'too_large' | 'empty' | 'unsupported' };
+export type DubVideoChoice = { ok: true; ref: string; url: string; name: string } | { ok: false; error: 'cancelled' | 'not_found' | 'unsupported' | 'too_large' | 'empty' };
 
 export type PickResult =
   | { ok: true; draft: DraftMedia }
@@ -534,6 +536,12 @@ export const IpcChannel = {
   SendGameFiles: 'game:send-files',
   SendGamePaste: 'game:send-paste',
   SendGameText: 'game:send-text',
+  GameLook: 'game:look',
+  GameRounds: 'game:rounds',
+  ChooseDubVideo: 'game:choose-dub-video',
+  SendDubVideo: 'game:send-dub-video',
+  SendDubTake: 'game:send-dub-take',
+  AskMicrophone: 'game:ask-microphone',
   SoundLevel: 'stage:sound-level',
   LiveLevel: 'live:level',
 } as const;
@@ -656,6 +664,15 @@ export type LiveChatApi = {
   // Files with a place on disk, or a picture copied from somewhere.
   sendGamePaste(gameId: string, paths: string[] | null, bytes: Uint8Array | null, contentType: string, name: string): Promise<GameSendResult>;
   sendGameText(gameId: string, text: string): Promise<ActionResult>;
+  // Doublage: the player's character, the video chosen (seen here first, to pick the passage), then sent with it, and a dub.
+  gameLook(gameId: string, look: DubLook): Promise<void>;
+  // Doublage: how many videos are played, 0 for all of them.
+  gameRounds(gameId: string, rounds: number): Promise<void>;
+  chooseDubVideo(from: 'pc' | 'library', id?: string): Promise<DubVideoChoice>;
+  sendDubVideo(gameId: string, ref: string, clipStartMs: number, durationMs: number): Promise<GameSendResult>;
+  sendDubTake(gameId: string, bytes: Uint8Array): Promise<GameSendResult>;
+  // A Mac asks once whether the app may use the microphone.
+  askMicrophone(): Promise<boolean>;
   // From the overlay: how loud what is playing is, from 0 to 1.
   reportLevel(level: number): void;
   onLiveLevel(listener: (level: number) => void): () => void;

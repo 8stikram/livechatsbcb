@@ -144,7 +144,7 @@ const launch = async (profile: string, extraArgs: string[] = []): Promise<Member
     ...(packagedExecutable ? { executablePath: packagedExecutable } : {}),
     args: launchArgs(extraArgs),
     // Nothing is heard while the tests play, as someone may be using this PC.
-    env: { ...process.env, LIVECHATSBCB_PROFILE: join(sandbox, profile), LIVECHATSBCB_SILENT: '1' } as Record<string, string>,
+    env: { ...process.env, LIVECHATSBCB_PROFILE: join(sandbox, profile), LIVECHATSBCB_SILENT: '1', LIVECHATSBCB_FAKE_MIC: '1' } as Record<string, string>,
   });
 
   // An app that dies during a test should say why.
@@ -2198,7 +2198,7 @@ describe.skipIf(online)('party flow in the real app', () => {
     for (const member of [host, guest]) await openTab(member, 'Jeux');
     await picture(host.control, 'games.png');
     // Each card wears its mascot's head, with no effects running.
-    await expect.poll(() => host.control.locator('.game-card [data-testid="mascot"]').count()).toBe(5);
+    await expect.poll(() => host.control.locator('.game-card [data-testid="mascot"]').count()).toBe(6);
     expect(await host.control.locator('.game-card canvas').count()).toBe(0);
     await picture(host.control, 'game-cards.png');
     await host.control.getByTestId('game-card-joke').getByRole('button', { name: 'Ouvrir' }).click();
@@ -2424,6 +2424,59 @@ describe.skipIf(online)('party flow in the real app', () => {
     await host.control.screenshot({ path: join(artifacts, 'world-insp-vote.png') });
     await widePictures(host, 'world-insp-vote');
     await stopWorld('insp');
+  });
+
+  it('plays Doublage: a character, a passage of a video, a dub at the mic, the dubs with the characters talking, then a vote', async () => {
+    const video = join(sandbox, 'doublage.webm');
+    await recordVideo(host, video, 4_000);
+    await openWorld('dub', 'coco', true, async () => {
+      // Whoever runs the lobby picks one video, drawn at random.
+      await host.control.getByTestId('dub-rounds-1').click();
+      await guest.control.getByTestId('dub-rounds-shown').filter({ hasText: '1 vidéo' }).waitFor();
+      // Each one makes their character from ready-made parts.
+      await host.control.getByTestId('dub-next-hat').click();
+      await host.control.getByTestId('dub-next-hat').click();
+      await guest.control.getByTestId('dub-random').click();
+    });
+    for (const member of [host, guest])
+      await member.app.evaluate(({ dialog }, files) => {
+        dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: files })) as typeof dialog.showOpenDialog;
+      }, [video]);
+    await phase('collect').waitFor();
+    for (const member of [host, guest]) {
+      await member.control.getByTestId('dub-pick-pc').click();
+      await member.control.getByTestId('dub-passage').waitFor();
+      if (member === host) await picture(host.control, 'world-coco-passage.png');
+      await member.control.getByTestId('dub-send-video').click();
+      if (member === host) {
+        await host.control.getByTestId('dub-video-sent').waitFor();
+        await picture(host.control, 'world-coco-collect.png');
+      }
+    }
+
+    // Everyone dubs at the same time: a countdown, the take, then sent.
+    await phase('write').waitFor({ timeout: 60_000 });
+    await host.control.getByTestId('dub-speech').waitFor();
+    for (const member of [host, guest]) await member.control.getByTestId('dub-record').click({ timeout: 15_000 });
+    await host.control.getByTestId('dub-count').waitFor();
+    await picture(host.control, 'world-coco-record.png');
+    for (const member of [host, guest]) await member.control.getByTestId('dub-send-take').click({ timeout: 30_000 });
+
+    // The dubs play one by one, with the character of whoever made it, then the vote.
+    await host.control.getByTestId('dub-show').waitFor({ timeout: 30_000 });
+    await expect.poll(() => host.control.locator('.dub-speaker .dub-character').getAttribute('data-talking'), { timeout: 10_000 }).toBe('true');
+    await picture(host.control, 'world-coco-show.png');
+    await phase('vote').waitFor({ timeout: 60_000 });
+    expect(await host.control.getByTestId('dub-take').count()).toBe(2);
+    await host.control.getByTestId('dub-vote').click();
+    await guest.control.getByTestId('dub-vote').click();
+    await phase('reveal').waitFor({ timeout: 30_000 });
+    await picture(host.control, 'world-coco-vote.png');
+    // One video only: then the podium.
+    await host.control.getByTestId('game-ranking').waitFor({ timeout: 30_000 });
+    await host.control.getByRole('button', { name: 'Autre jeu' }).click();
+    await guest.control.getByRole('button', { name: 'Autre jeu' }).click();
+    for (const member of [host, guest]) await openTab(member, 'LiveChat');
   });
 
   it('dresses Question débile as a lab: the answers go by on screen one by one, then everyone votes', async () => {

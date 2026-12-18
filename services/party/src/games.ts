@@ -2,9 +2,12 @@ import {
   GAME_ENTRIES_PER_PLAYER,
   GAME_MIN_ENTRIES,
   GAME_MIN_PLAYERS,
+  DUB_LOOK_PARTS,
+  MAX_DUB_CLIP_MS,
   MAX_GAME_BOTS,
   fileKindOf,
   isBotId,
+  type DubLook,
   type Game,
   type GameEntry,
   type GameFile,
@@ -22,6 +25,10 @@ export type StoredEntry = {
   caption: string;
   scene?: SceneLayer[] | null;
   textPlace?: TextPlace | null;
+  // Doublage: the passage of a video, and which video a dub is for.
+  clipStartMs?: number;
+  durationMs?: number;
+  target?: string;
 };
 
 export type Bot = { id: string; name: string };
@@ -83,6 +90,11 @@ export type StoredGame = {
   stock: StoredEntry[];
   spicy: boolean;
   pair: string[];
+  // Doublage: everyone's character, and whose dub plays now.
+  looks: Record<string, DubLook>;
+  showing: string | null;
+  // Doublage: how many videos are played, chosen in the lobby. 0 is all of them.
+  chosenRounds: number;
 };
 
 // A finished game still shows its ranking for a while.
@@ -101,11 +113,16 @@ const GUESS_WORDS_EACH = 5;
 const GUESS_MAX_WORDS = 40;
 
 const SECONDS: Record<"collect" | "write" | "reveal", Record<GameKind, number>> = {
-  collect: { joke: 90, question: 90, who: 60, undercover: 45, guess: 60 },
-  write: { joke: 90, question: 0, who: 0, undercover: 0, guess: 0 },
+  collect: { joke: 90, question: 90, who: 60, undercover: 45, guess: 60, dub: 120 },
+  // Doublage: a countdown, the take, maybe a second one, and the time to send it.
+  write: { joke: 90, question: 0, who: 0, undercover: 0, guess: 0, dub: 60 },
   // Plus a moment per answer, shown one after the other.
-  reveal: { joke: 5, question: 4, who: 6, undercover: 5, guess: 4 },
+  reveal: { joke: 5, question: 4, who: 6, undercover: 5, guess: 4, dub: 5 },
 };
+// Doublage: each dub plays with this much room around it, the bots' passage, and at most this many videos.
+const DUB_SHOW_MARGIN_MS = 2_500;
+const DUB_BOT_CLIP_MS = 10_000;
+const DUB_MAX_VIDEOS = 8;
 const REVEAL_EACH_S = 1.5;
 
 export const QUESTIONS = [
@@ -246,6 +263,15 @@ const shuffle = <Item>(items: Item[]): Item[] => {
 
 const pickOne = <Item>(items: Item[]): Item => items[Math.floor(Math.random() * items.length)]!;
 
+export const randomLook = (): DubLook => ({
+  skin: Math.floor(Math.random() * DUB_LOOK_PARTS.skin),
+  hair: Math.floor(Math.random() * DUB_LOOK_PARTS.hair),
+  eyes: Math.floor(Math.random() * DUB_LOOK_PARTS.eyes),
+  mouth: Math.floor(Math.random() * DUB_LOOK_PARTS.mouth),
+  hat: Math.floor(Math.random() * DUB_LOOK_PARTS.hat),
+  shirt: Math.floor(Math.random() * DUB_LOOK_PARTS.shirt),
+});
+
 const pickQuestion = (asked: string[]): string => {
   const left = QUESTIONS.filter((question) => !asked.includes(question));
   return shuffle(left.length > 0 ? left : QUESTIONS)[0]!;
@@ -258,8 +284,13 @@ const tally = (votes: Record<string, string>): Map<string, number> => {
   return counts;
 };
 
+// What each one sent at the start: for the Doublage, their video and not their dubs.
 const sentBy = (game: StoredGame, memberId: string): StoredEntry[] =>
-  game.pool.filter(({ ownerId }) => ownerId === memberId);
+  game.pool.filter(({ ownerId, target }) => ownerId === memberId && target === undefined);
+
+// Doublage: the dubs of the video of this round, and the one this player made.
+const takesOf = (game: StoredGame): StoredEntry[] => game.pool.filter(({ target }) => target !== undefined && target === game.current[0]);
+const takeBy = (game: StoredGame, memberId: string): StoredEntry | undefined => takesOf(game).find(({ ownerId }) => ownerId === memberId);
 
 const isPictureGame = (kind: GameKind): boolean =>
   kind === "joke" || kind === "undercover";
@@ -336,6 +367,7 @@ export const addBot = (game: StoredGame, memberId: string, now: number, scale: n
   game.players.push(id);
   game.ready.push(id);
   game.scores[id] = 0;
+  if (game.kind === "dub") game.looks[id] = randomLook();
   armLobby(game, now, scale);
   return true;
 };
@@ -397,6 +429,23 @@ export const leave = (
   return true;
 };
 
+// Doublage: each one makes their character in the lobby, or while choosing their video.
+export const setLook = (game: StoredGame, memberId: string, look: DubLook): boolean => {
+  if (game.kind !== "dub" || !["lobby", "collect"].includes(game.phase) || !game.players.includes(memberId)) return false;
+  const fitted = Object.fromEntries(
+    Object.entries(DUB_LOOK_PARTS).map(([part, count]) => [part, Math.min(count - 1, Math.max(0, look[part as keyof DubLook]))]),
+  ) as DubLook;
+  game.looks[memberId] = fitted;
+  return true;
+};
+
+// Doublage: whoever runs the lobby picks how many videos are played.
+export const setRounds = (game: StoredGame, memberId: string, rounds: number): boolean => {
+  if (game.phase !== "lobby" || game.kind !== "dub" || game.chefId !== memberId || game.chosenRounds === rounds) return false;
+  game.chosenRounds = Math.max(0, Math.min(DUB_MAX_VIDEOS, rounds));
+  return true;
+};
+
 // Undercover: whoever runs the lobby picks the trash words only.
 export const setSpicy = (game: StoredGame, memberId: string, on: boolean): boolean => {
   if (game.phase !== "lobby" || game.kind !== "undercover" || game.chefId !== memberId || game.spicy === on) return false;
@@ -407,7 +456,7 @@ export const setSpicy = (game: StoredGame, memberId: string, on: boolean): boole
 // The lobby becomes the game, with whoever is in it.
 export const launch = (game: StoredGame, now: number, scale: number, history: StoredEntry[]): void => {
   const fresh = createGame(game.kind, game.starterName, game.players, now, scale);
-  Object.assign(game, { ...fresh, id: game.id, chefId: game.chefId, bots: game.bots, spicy: game.spicy });
+  Object.assign(game, { ...fresh, id: game.id, chefId: game.chefId, bots: game.bots, spicy: game.spicy, looks: game.looks, chosenRounds: game.chosenRounds });
   startCollect(game, now, scale, history);
 };
 
@@ -430,6 +479,8 @@ export const rematch = (
     chefId,
     bots,
     spicy: game.spicy,
+    looks: game.looks,
+    chosenRounds: game.chosenRounds,
     ready: [memberId, ...bots.map(({ id }) => id)],
   };
   armLobby(next, now, scale);
@@ -496,6 +547,9 @@ export const createGame = (
     stock: [],
     spicy: false,
     pair: [],
+    looks: {},
+    showing: null,
+    chosenRounds: 0,
   };
 };
 
@@ -504,6 +558,16 @@ const botIds = (game: StoredGame): string[] => game.bots.map(({ id }) => id).fil
 // What the bots send comes at once: pictures of the day for the picture games, a silly answer for the question.
 // Undercover sends nothing at the start: the pictures come turn by turn, and the bots take theirs from the day.
 const startCollect = (game: StoredGame, now: number, scale: number, history: StoredEntry[]): void => {
+  // Doublage: everyone has a character, and the bots bring a video of the day, if there is one.
+  if (game.kind === "dub") {
+    for (const id of game.players) game.looks[id] ??= randomLook();
+    const videos = shuffle(history.filter(({ files }) => files.length === 1 && fileKindOf(files[0]!.contentType) === "video"));
+    for (const bot of botIds(game)) {
+      const video = videos.shift();
+      if (video) game.pool.push({ ...video, id: `${video.id}:${bot}`, ownerId: bot, caption: "", clipStartMs: 0, durationMs: DUB_BOT_CLIP_MS });
+    }
+    return;
+  }
   if (game.kind === "undercover") {
     game.stock = shuffle(history);
     return startUndercover(game, now, scale);
@@ -529,6 +593,12 @@ export const acceptsEntry = (
   // Devine Vite, round 3: whoever speaks shows a picture, a GIF or a sound, without writing.
   if (game.kind === "guess")
     return game.phase === "write" && game.round === 3 && game.turn === memberId && files.length === 1 && caption === "" && scene === null;
+  // Doublage: a video and its passage at the start, then one dub of each video, a sound.
+  if (game.kind === "dub") {
+    if (!game.players.includes(memberId) || files.length !== 1 || caption !== "" || scene !== null) return false;
+    if (game.phase === "collect") return sentBy(game, memberId).length < 1 && fileKindOf(files[0]!.contentType) === "video";
+    return game.phase === "write" && fileKindOf(files[0]!.contentType) === "audio" && takeBy(game, memberId) === undefined;
+  }
   // Undercover: whoever's turn it is posts one picture (or a GIF, a video) for their word.
   if (game.kind === "undercover")
     return (
@@ -549,6 +619,11 @@ export const acceptsEntry = (
 export const addEntry = (game: StoredGame, entry: StoredEntry, now = Date.now(), scale = 1): boolean => {
   if (!acceptsEntry(game, entry.ownerId, entry.files, entry.caption, entry.scene ?? null))
     return false;
+  if (game.kind === "dub") {
+    const durationMs = Math.min(MAX_DUB_CLIP_MS, Math.max(1_000, entry.durationMs ?? MAX_DUB_CLIP_MS));
+    game.pool.push(game.phase === "write" ? { ...entry, target: game.current[0] } : { ...entry, clipStartMs: Math.max(0, entry.clipStartMs ?? 0), durationMs });
+    return true;
+  }
   game.pool.push(entry);
   // What is shown now: a new one replaces the last.
   if (game.kind === "guess") game.current = [entry.id];
@@ -662,13 +737,15 @@ const authorsOf = (game: StoredGame, entryId: string | undefined): string[] =>
 // Who has nothing to choose: whoever wrote in the duel, or has only their own answer to look at.
 // Qui l'a envoyé: whoever sent it votes too, for show, so that nobody spots them.
 const sitsOut = (game: StoredGame, memberId: string): boolean => {
-  if (game.kind === "question") return choices(game, memberId).length === 0;
+  if (game.kind === "question" || game.kind === "dub") return choices(game, memberId).length === 0;
   if (game.kind === "joke") return authorsOf(game, game.current[0]).includes(memberId);
   return false;
 };
 
 const choices = (game: StoredGame, memberId: string): string[] => {
   if (game.kind === "joke") return authorsOf(game, game.current[0]);
+  // Doublage: whoever dubbed this video, not yourself.
+  if (game.kind === "dub") return takesOf(game).map(({ ownerId }) => ownerId).filter((id) => id !== memberId && game.players.includes(id));
   if (game.kind === "question") return game.current.filter((id) => ownerOf(game, id) !== memberId);
   return game.players.filter((id) => id !== memberId);
 };
@@ -712,6 +789,8 @@ export const acted = (game: StoredGame): string[] => {
     case "write":
       // Devine Vite: only time ends a turn.
       if (game.kind === "guess" || game.kind === "question") return [];
+      // Doublage: whoever sent their dub. The bots don't dub.
+      if (game.kind === "dub") return game.players.filter((id) => isBotId(id) || takeBy(game, id) !== undefined);
       if (game.kind === "joke") return game.players.filter((id) => jokeTasksDone(game, id));
       if (game.kind === "undercover") return game.players.filter((id) => !game.turnOrder.includes(id) && game.turn !== id);
       return game.players.filter((id) => !game.assign[id] || id in game.said);
@@ -725,6 +804,7 @@ export const acted = (game: StoredGame): string[] => {
 // What the reveal shows, one after the other.
 const revealCount = (game: StoredGame): number => {
   if (game.kind === "undercover") return game.players.length;
+  if (game.kind === "dub") return takesOf(game).length;
   if (game.kind === "joke") return 2;
   if (game.kind === "guess") return 0;
   return Math.max(1, game.current.length);
@@ -752,6 +832,8 @@ const enter = (
     game.endsAt = now + (SECONDS.reveal[game.kind] + REVEAL_EACH_S * revealCount(game)) * 1_000 * scale;
     return;
   }
+  // « show » times itself, dub by dub.
+  if (phase === "show") return;
   game.endsAt = now + SECONDS[phase][game.kind] * 1_000 * scale;
   if (phase === "write") game.said = {};
 };
@@ -764,6 +846,7 @@ const finish = (
   game.reason = reason;
   game.current = [];
   game.turn = null;
+  game.showing = null;
   enter(game, "done", now, 1);
 };
 
@@ -846,6 +929,34 @@ const startUndercover = (game: StoredGame, now: number, scale: number): void => 
   nextTurn(game, now, scale);
 };
 
+// Doublage: the next video, everyone dubs it at the same time.
+const nextVideo = (game: StoredGame, now: number, scale: number): void => {
+  const next = game.order.shift();
+  if (!next) return finish(game, now);
+  game.round += 1;
+  admit(game);
+  game.current = [next];
+  game.showing = null;
+  game.pile = [];
+  enter(game, "write", now, scale);
+};
+
+// Doublage: the next dub plays for everyone, then the vote, 30 s.
+const showNextTake = (game: StoredGame, now: number, scale: number): void => {
+  const next = game.pile.shift();
+  if (next) {
+    const video = game.pool.find(({ id }) => id === game.current[0]);
+    game.showing = next;
+    game.phase = "show";
+    game.endsAt = now + ((video?.durationMs ?? MAX_DUB_CLIP_MS) + DUB_SHOW_MARGIN_MS) * scale;
+    return;
+  }
+  game.showing = null;
+  enter(game, "vote", now, scale);
+  game.voteStarted = true;
+  game.endsAt = now + VOTE_AFTER_FIRST_MS * scale;
+};
+
 // Question débile: the next answer on screen, then the vote on all of them.
 const showNext = (game: StoredGame, now: number, scale: number): void => {
   const next = game.order.shift();
@@ -881,6 +992,13 @@ const score = (game: StoredGame): void => {
   switch (game.kind) {
     case "joke": {
       // A point per vote, and one more for whoever wins the duel.
+      for (const [id, total] of counts) add(id, total);
+      const [first, second] = [...counts].sort((a, b) => b[1] - a[1]);
+      if (first && (!second || first[1] > second[1])) add(first[0], 1);
+      break;
+    }
+    case "dub": {
+      // A point per vote, and one more for the best dub of the video.
       for (const [id, total] of counts) add(id, total);
       const [first, second] = [...counts].sort((a, b) => b[1] - a[1]);
       if (first && (!second || first[1] > second[1])) add(first[0], 1);
@@ -923,6 +1041,13 @@ const score = (game: StoredGame): void => {
 export const advance = (game: StoredGame, now: number, scale: number, history: StoredEntry[] = []): void => {
   switch (game.phase) {
     case "collect":
+      if (game.kind === "dub") {
+        if (game.pool.length === 0) return finish(game, now, "few");
+        game.order = shuffle(game.pool.map(({ id }) => id)).slice(0, game.chosenRounds > 0 ? game.chosenRounds : DUB_MAX_VIDEOS);
+        game.rounds = game.order.length;
+        game.round = 0;
+        return nextVideo(game, now, scale);
+      }
       if (game.kind === "guess") {
         game.deck = buildDeck(game);
         return startGuessRound(game, now, scale);
@@ -944,6 +1069,12 @@ export const advance = (game: StoredGame, now: number, scale: number, history: S
       game.order = shuffle(game.pool.map(({ id }) => id));
       return showNext(game, now, scale);
     case "write":
+      if (game.kind === "dub") {
+        game.pile = shuffle(takesOf(game).map(({ id }) => id));
+        // Nobody dubbed it: the next video.
+        if (game.pile.length === 0) return nextVideo(game, now, scale);
+        return showNextTake(game, now, scale);
+      }
       if (game.kind === "question") return showNext(game, now, scale);
       // Undercover: time ran out on this turn, the next one posts.
       if (game.kind === "undercover") return nextTurn(game, now, scale);
@@ -953,6 +1084,8 @@ export const advance = (game: StoredGame, now: number, scale: number, history: S
         return nextDuel(game, now, scale);
       }
       return enter(game, "vote", now, scale);
+    case "show":
+      return showNextTake(game, now, scale);
     case "vote":
       score(game);
       return enter(game, "reveal", now, scale);
@@ -964,6 +1097,7 @@ export const advance = (game: StoredGame, now: number, scale: number, history: S
       }
       if (game.kind === "question") return nextQuestion(game, now, scale, history);
       if (game.kind === "joke") return nextDuel(game, now, scale);
+      if (game.kind === "dub") return nextVideo(game, now, scale);
       if (game.kind === "who") {
         if (game.order.length === 0) return finish(game, now);
         game.current = [game.order.shift()!];
@@ -983,7 +1117,7 @@ export const stop = (game: StoredGame, now: number): void =>
 
 // Which step the bots answer to: a new one gets them to play again, a moment later.
 const botStepOf = (game: StoredGame): string =>
-  `${game.phase}:${game.round}:${game.current.join(",")}:${game.turn ?? ""}:${game.pile.length}:${game.pile[0] ?? ""}`;
+  `${game.phase}:${game.round}:${game.current.join(",")}:${game.turn ?? ""}:${game.pile.length}:${game.pile[0] ?? ""}:${game.showing ?? ""}`;
 
 // Sets when the bots play, once something new asks them to.
 export const planBots = (game: StoredGame, now: number, scale: number): void => {
@@ -1032,10 +1166,36 @@ export const gameView = (game: StoredGame, memberId: string): Game => {
   const picture = (entryId: string | undefined): GameFile[] =>
     entryId ? (byId.get(entryId)?.files ?? []) : [];
   const plain = { scene: null, textPlace: null };
-  let entries: GameEntry[] = [];
+  // The passage only matters for the Doublage: the others leave it out.
+  let entries: (Omit<GameEntry, "clipStartMs" | "durationMs"> & Partial<Pick<GameEntry, "clipStartMs" | "durationMs">>)[] = [];
   let myPicture: GameFile[] = [];
 
-  if (game.kind === "guess") {
+  const clip = (entry: StoredEntry) => ({ clipStartMs: entry.clipStartMs ?? 0, durationMs: entry.durationMs ?? 0 });
+
+  if (game.kind === "dub" && game.phase !== "collect" && game.phase !== "lobby" && game.phase !== "done") {
+    // The video of the round, then the dubs: only yours while recording, the one playing, then all of them.
+    const video = byId.get(game.current[0] ?? "");
+    const takes = takesOf(game).filter(
+      (take) =>
+        (game.phase === "write" && take.ownerId === memberId) ||
+        (game.phase === "show" && take.id === game.showing) ||
+        game.phase === "vote" ||
+        game.phase === "reveal",
+    );
+    entries = [
+      ...(video ? [{ id: video.id, ownerId: video.ownerId, files: video.files, caption: "", ...plain, votes: null, mine: video.ownerId === memberId, ...clip(video) }] : []),
+      ...takes.map((take) => ({
+        id: take.id,
+        ownerId: take.ownerId,
+        files: take.files,
+        caption: "",
+        ...plain,
+        votes: shown ? (counts.get(take.ownerId) ?? 0) : null,
+        mine: take.ownerId === memberId,
+        ...(video ? clip(video) : { clipStartMs: 0, durationMs: 0 }),
+      })),
+    ];
+  } else if (game.kind === "guess") {
     // The words written at the start, then what whoever speaks shows in round 3.
     if (game.phase === "collect")
       entries = (game.words[memberId] ?? []).map((word, index) => ({
@@ -1053,15 +1213,16 @@ export const gameView = (game: StoredGame, memberId: string): Game => {
         return entry ? [{ id, ownerId: entry.ownerId, files: entry.files, caption: "", ...plain, votes: null, mine: entry.ownerId === memberId }] : [];
       });
   } else if (game.phase === "collect") {
-    entries = sentBy(game, memberId).map(({ id, files, caption, scene, textPlace }) => ({
-      id,
+    entries = sentBy(game, memberId).map((entry) => ({
+      id: entry.id,
       ownerId: memberId,
-      files,
-      caption,
-      scene: scene ?? null,
-      textPlace: textPlace ?? null,
+      files: entry.files,
+      caption: entry.caption,
+      scene: entry.scene ?? null,
+      textPlace: entry.textPlace ?? null,
       votes: null,
       mine: true,
+      ...clip(entry),
     }));
   } else if (game.phase !== "done" && game.phase !== "lobby") {
     if (game.kind === "joke" && game.phase === "write") {
@@ -1151,9 +1312,14 @@ export const gameView = (game: StoredGame, memberId: string): Game => {
     rounds: game.rounds,
     endsAt: game.endsAt,
     prompt: game.prompt,
-    entries,
+    entries: entries.map((entry) => ({ clipStartMs: 0, durationMs: 0, ...entry })),
     myPicture,
-    mySent: game.kind === "guess" ? (game.words[memberId]?.length ?? 0) : sentBy(game, memberId).length,
+    mySent:
+      game.kind === "guess"
+        ? (game.words[memberId]?.length ?? 0)
+        : game.kind === "dub" && game.phase === "write"
+          ? takeBy(game, memberId) ? 1 : 0
+          : sentBy(game, memberId).length,
     // Qui l'a envoyé: nobody sees who is done, only how many.
     acted: game.kind === "who" ? [] : acted(game),
     doneCount: acted(game).length,
@@ -1171,8 +1337,15 @@ export const gameView = (game: StoredGame, memberId: string): Game => {
     myWord: game.kind === "undercover" && game.phase !== "lobby" ? (game.assign[memberId] ?? null) : null,
     wordPair: game.kind === "undercover" && (shown || game.phase === "done") && game.pair.length === 2 ? game.pair : null,
     spicy: game.spicy,
-    showIndex: game.kind === "question" && game.phase === "write" ? game.pool.length - game.order.length : 0,
-    showTotal: game.kind === "question" && game.phase === "write" ? game.pool.length : 0,
+    showIndex:
+      game.kind === "question" && game.phase === "write"
+        ? game.pool.length - game.order.length
+        : game.kind === "dub" && game.phase === "show"
+          ? takesOf(game).length - game.pile.length
+          : 0,
+    showTotal: game.kind === "question" && game.phase === "write" ? game.pool.length : game.kind === "dub" && game.phase === "show" ? takesOf(game).length : 0,
+    looks: game.kind === "dub" ? game.looks : {},
+    chosenRounds: game.chosenRounds,
     iAmDone: game.finished.includes(memberId),
     secret: game.kind === "guess" && game.phase === "write" && game.turn === memberId ? (game.pile[0] ?? null) : null,
   };

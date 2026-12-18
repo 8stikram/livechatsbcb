@@ -32,6 +32,7 @@ import { personaOf } from "./mascots/persona";
 import { useGameMood } from "./mascots/use-game-mood";
 import "./mascots/worlds";
 import { MelodyScreen } from "./melody/MelodyScreen";
+import { DubLobby, DubStep } from "./DubGame";
 
 const GAMES: Array<{ kind: GameKind; title: string; rule: string }> = [
   {
@@ -58,6 +59,11 @@ const GAMES: Array<{ kind: GameKind; title: string; rule: string }> = [
     kind: "guess",
     title: "Devine Vite",
     rule: "Chacun écrit 3 mots. À ton tour, 30 s pour en faire deviner un max : en parlant, puis avec un seul mot, puis avec une image ou un son.",
+  },
+  {
+    kind: "dub",
+    title: "Doublage",
+    rule: "Chacun met une vidéo et choisit 15 s. Tout le monde la double au micro en même temps, puis on regarde les doublages avec vos persos, et on vote.",
   },
 ];
 
@@ -253,6 +259,7 @@ const COLORS: Record<GameKind, string> = {
   who: "#4cc9f0",
   undercover: "#9b6bff",
   guess: "#ffd23f",
+  dub: "#ff7a59",
 };
 
 const accentOf = (kind: GameKind): CSSProperties =>
@@ -556,6 +563,8 @@ const Lobby = ({
             ? `Tout le monde est prêt ! ${secondsLeft} s`
             : `Ça démarre tout seul dans ${secondsLeft} s`}
       </p>
+
+      {game.kind === "dub" && <DubLobby game={game} me={me} joined={joined} />}
 
       {game.kind === "undercover" &&
         (chef ? (
@@ -1453,6 +1462,7 @@ const PHASE_LABEL: Record<GameView["phase"], string> = {
   lobby: "Salon",
   collect: "Envois",
   write: "À toi d’écrire",
+  show: "Doublages",
   vote: "Vote",
   reveal: "Révélation",
   done: "Fin",
@@ -1580,7 +1590,9 @@ const Board = ({
             <span className="count" data-testid="game-phase">
               {waitingVote
                 ? "En attente du premier vote"
-                : game.kind === "question" && game.phase === "write"
+                : game.kind === "dub" && game.phase === "write"
+                  ? "Au micro"
+                  : game.kind === "question" && game.phase === "write"
                   ? "Réponses"
                   : game.kind === "undercover" && game.phase === "write"
                   ? "Images"
@@ -1624,6 +1636,8 @@ const Board = ({
               </button>
             )}
           </div>
+        ) : game.kind === "dub" && game.phase !== "done" ? (
+          <DubStep game={game} party={party} now={now} />
         ) : game.phase === "collect" && game.kind === "guess" ? (
           <GuessWords game={game} now={now} />
         ) : game.phase === "reveal" && game.kind === "guess" ? (

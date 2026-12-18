@@ -77,4 +77,9 @@ export const PIECE_SETTINGS: Record<PersonaId, PersonaSettings> = {
     },
     head: { x: 208, y: 30, w: 224, h: 168 },
   },
+  coco: {
+    vars: { casque: 'studio', noeud: 'noeud' },
+    pieces: {},
+    head: { x: 218, y: 40, w: 224, h: 168 },
+  },
 };

@@ -5,3 +5,4 @@ import './micro.css';
 import './boum.css';
 import './boule.css';
 import './chrono.css';
+import './coco.css';
