@@ -1,4 +1,5 @@
 // Publishes a new version of the app. Usage: npm run release -- 1.2.3
+// To go on with a Mac build that is already there: npm run release -- 1.2.3 <run id>
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -53,26 +54,49 @@ npm('install', '--package-lock-only', '--no-audit', '--no-fund');
 // After a failed Mac build, the same version can simply be released again.
 if (capture('git', 'status', '--porcelain')) {
   run('git', 'add', 'apps/desktop/package.json', 'package-lock.json');
-  run('git', 'commit', '-m', `Release ${version}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
+  run('git', 'commit', '-m', `Release ${version}\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`);
 }
 run('git', 'push', 'origin', 'main');
 const commit = capture('git', 'rev-parse', 'HEAD');
 const latestMacRun = () =>
   capture('gh', 'run', 'list', '--repo', REPOSITORY, '--workflow', 'mac-build.yml', '--limit', '1', '--json', 'databaseId', '--jq', '.[0].databaseId // ""');
-const runBefore = latestMacRun();
-run('gh', 'workflow', 'run', 'mac-build.yml', '--repo', REPOSITORY, '--ref', 'main');
-let macRun = runBefore;
-for (let tries = 0; tries < 60 && macRun === runBefore; tries++) {
-  await new Promise((done) => setTimeout(done, 5_000));
-  macRun = latestMacRun();
+let macRun = process.argv[3];
+if (macRun) {
+  // Only a build of the same app: what changed since may not touch it.
+  const builtFrom = capture('gh', 'run', 'view', macRun, '--repo', REPOSITORY, '--json', 'headSha', '--jq', '.headSha');
+  if (capture('git', 'diff', '--name-only', builtFrom, commit, '--', ':!docs', ':!tools')) throw new Error('This Mac build is not of this version');
+} else {
+  const runBefore = latestMacRun();
+  run('gh', 'workflow', 'run', 'mac-build.yml', '--repo', REPOSITORY, '--ref', 'main');
+  macRun = runBefore;
+  for (let tries = 0; tries < 60 && macRun === runBefore; tries++) {
+    await new Promise((done) => setTimeout(done, 5_000));
+    macRun = latestMacRun();
+  }
+  if (macRun === runBefore) throw new Error('The Mac build did not start');
 }
-if (macRun === runBefore) throw new Error('The Mac build did not start');
-run('gh', 'run', 'watch', macRun, '--repo', REPOSITORY, '--exit-status', '--interval', '30');
+
+// Windows is built here while the Mac version is built there.
+npm('run', 'build:exe');
+
+// Asked again and again rather than watched: a short cut of the connection here says nothing about the build there.
+const MAC_BUILD_MAX_MS = 90 * 60_000;
+const waitingSince = Date.now();
+for (;;) {
+  let state = '';
+  try {
+    state = capture('gh', 'run', 'view', macRun, '--repo', REPOSITORY, '--json', 'status,conclusion', '--jq', '.status + " " + .conclusion');
+  } catch {
+    console.warn('GitHub did not answer, asking again');
+  }
+  if (state === 'completed success') break;
+  if (state.startsWith('completed')) throw new Error(`The Mac build failed: ${state}`);
+  if (Date.now() - waitingSince > MAC_BUILD_MAX_MS) throw new Error('The Mac build takes too long');
+  await new Promise((done) => setTimeout(done, 20_000));
+}
 const macFolder = join(desktop, 'release', 'mac');
 rmSync(macFolder, { recursive: true, force: true });
 run('gh', 'run', 'download', macRun, '--repo', REPOSITORY, '--name', 'mac-release', '--dir', macFolder);
-
-npm('run', 'build:exe');
 
 const built = readFileSync(join(desktop, 'release', 'latest.yml'), 'utf8');
 const installer = field(built, 'path');
