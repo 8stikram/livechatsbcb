@@ -6,7 +6,7 @@ const LEAVE_MS = 180;
 const MOST_RIDERS = 150;
 const MOST_LEAVING = 3;
 
-const isCalm = (): boolean =>
+export const isCalm = (): boolean =>
   document.documentElement.classList.contains('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const rowsOf = (list: HTMLElement): HTMLElement[] =>
@@ -73,6 +73,17 @@ export const GlideList = ({ className, children }: { className: string; children
     <ul ref={list} className={`glide cascade ${className}`}>
       {children}
     </ul>
+  );
+};
+
+// A group of tabs with that highlight.
+export const Tabs = ({ chosen, label, className = '', children }: { chosen: string; label: string; className?: string; children: ReactNode }) => {
+  const area = useTabMarker<HTMLDivElement>(chosen);
+  return (
+    <div ref={area} className={`tabs ${className}`.trim()} role="group" aria-label={label}>
+      <span className="tab-marker" aria-hidden="true" />
+      {children}
+    </div>
   );
 };
 

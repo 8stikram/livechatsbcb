@@ -3,11 +3,12 @@ import type { ActionResult, AppState, EditResult, FavoriteView, HistoryView } fr
 import { Avatar } from '../Avatar';
 import { FitText } from '../scene';
 import { ConfirmButton } from './ConfirmButton';
-import { GlideList } from './glide';
-import { IconPlay, KindIcon } from './icons';
+import { GlideList, Tabs } from './glide';
+import { IconStar, KindIcon } from './icons';
 import { Star } from './LibraryScreen';
 import { canSendIn, errorMessage, replayErrorMessage } from './messages';
 import { LazyVideo } from './LazyVideo';
+import { SendButton } from './SendButton';
 import { mediaTitle } from './NowPlaying';
 
 const CLOCK_TICK_MS = 30_000;
@@ -57,16 +58,20 @@ const KeepStar = ({ item, onResult }: { item: HistoryView; onResult: (result: Ac
     );
   }
 
-  return (
-    <Star
-      on={item.favoriteId !== null}
-      landing={justKept}
-      onChange={(on) => {
-        if (on) void window.liveChat.keepHistory(item.id).then(onResult);
-        else if (item.favoriteId) void window.liveChat.deleteSaved(item.favoriteId);
-      }}
-    />
-  );
+  // The copy goes for good with its star, so that is asked first.
+  const { favoriteId } = item;
+  if (favoriteId !== null) {
+    return (
+      <ConfirmButton
+        className={justKept ? 'round tiny star is-on is-popping' : 'round tiny star is-on'}
+        title="Retirer des favoris"
+        label={<IconStar size={16} />}
+        confirmLabel="Effacer ?"
+        onConfirm={() => void window.liveChat.deleteSaved(favoriteId)}
+      />
+    );
+  }
+  return <Star on={false} onChange={() => void window.liveChat.keepHistory(item.id).then(onResult)} />;
 };
 
 const FavoriteRow = ({
@@ -113,15 +118,16 @@ const FavoriteRow = ({
         busyPlaying={busyPlaying}
         onReplay={() => void window.liveChat.replayFavoriteForMe(favorite.id).then(onResult)}
       />
-      <button
-        type="button"
-        className="pill secondary small"
+      <SendButton
         disabled={!canSend}
-        onClick={() => void window.liveChat.sendSaved(favorite.id).then(onResult)}
+        onSend={async () => {
+          const result = await window.liveChat.sendSaved(favorite.id);
+          onResult(result);
+          return result.ok;
+        }}
       >
-        <IconPlay size={16} />
         Envoyer à tous
-      </button>
+      </SendButton>
     </span>
   </li>
 );
@@ -160,6 +166,7 @@ const HistoryRow = ({
   item,
   now,
   busyPlaying,
+  canSend,
   replayState,
   onResult,
   onEdit,
@@ -167,6 +174,7 @@ const HistoryRow = ({
   onEdit: () => Promise<void>;
   item: HistoryView;
   now: number;
+  canSend: boolean;
   busyPlaying: boolean;
   replayState: 'loading' | 'playing' | null;
   onResult: (result: ActionResult) => void;
@@ -202,14 +210,16 @@ const HistoryRow = ({
         busyPlaying={busyPlaying}
         onReplay={() => void window.liveChat.replayForMe(item.id).then(onResult)}
       />
-      <button
-        type="button"
-        className="pill secondary small"
-        onClick={() => void window.liveChat.replayForAll(item.id).then(onResult)}
+      <SendButton
+        disabled={!canSend}
+        onSend={async () => {
+          const result = await window.liveChat.replayForAll(item.id);
+          onResult(result);
+          return result.ok;
+        }}
       >
-        <IconPlay size={16} />
         {item.whisper ? 'Rejouer en chuchotant' : 'Rejouer pour tous'}
-      </button>
+      </SendButton>
     </span>
   </li>
 );
@@ -260,14 +270,14 @@ export const HistoryScreen = ({
     <section className="glass panel history" aria-labelledby="history-title">
       <div className="panel-title history-head">
         <h2 id="history-title">Déjà passé</h2>
-        <div className="tabs" role="group" aria-label="Ce qui est affiché">
+        <Tabs chosen={showFavorites ? 'favorites' : 'recent'} label="Ce qui est affiché">
           <button type="button" className={showFavorites ? 'tab' : 'tab is-active'} aria-pressed={!showFavorites} onClick={() => setShowFavorites(false)}>
             Récents
           </button>
           <button type="button" className={showFavorites ? 'tab is-active' : 'tab'} aria-pressed={showFavorites} onClick={() => setShowFavorites(true)}>
             Favoris
           </button>
-        </div>
+        </Tabs>
         {!showFavorites && senders.size > 0 && (
           <label className="history-from">
             <span>De qui</span>
@@ -335,6 +345,7 @@ export const HistoryScreen = ({
               item={item}
               now={now}
               busyPlaying={busyPlaying}
+              canSend={canSendIn(state.party)}
               replayState={replayStateOf(item.id)}
               onResult={onResult}
               onEdit={() => edit(window.liveChat.editHistory(item.id))}

@@ -1,16 +1,24 @@
 import { useEffect, useState } from 'react';
 import type { LibraryFileView } from '../../../shared/ipc';
 import { KindIcon } from './icons';
+import { Tabs } from './glide';
 import { LazyVideo } from './LazyVideo';
+import { useLeave } from './leave';
 
 export type Shelf = 'image' | 'video' | 'audio';
 
+// As many as the library tab shows at first: thousands of pictures at once would freeze the window.
+const PAGE_SIZE = 60;
+
 const TITLES: Record<Shelf, string> = { image: 'Mes images', video: 'Mes vidéos', audio: 'Mes sons' };
 
-// A small window over the LiveChat tab: pick from the library without leaving it.
-export const LibraryPicker = ({ shelf, onShelf, onPick, onClose }: { shelf: Shelf; onShelf: (shelf: Shelf) => void; onPick: (file: LibraryFileView) => void; onClose: () => void }) => {
+// A small window over the LiveChat tab: pick from the library without leaving it. Without onShelf, one kind of file only.
+export const LibraryPicker = ({ shelf, onShelf, onPick, onClose }: { shelf: Shelf; onShelf?: (shelf: Shelf) => void; onPick: (file: LibraryFileView) => void; onClose: () => void }) => {
   const [files, setFiles] = useState<LibraryFileView[] | null>(null);
   const [search, setSearch] = useState('');
+  const [count, setCount] = useState(PAGE_SIZE);
+  const root = useLeave<HTMLDivElement>({ by: { opacity: 0 } });
+  useEffect(() => setCount(PAGE_SIZE), [shelf, search]);
 
   useEffect(() => {
     void window.liveChat.scanLibrary().then(({ files: found }) => setFiles(found));
@@ -30,16 +38,20 @@ export const LibraryPicker = ({ shelf, onShelf, onPick, onClose }: { shelf: Shel
     .toSorted((a, b) => Number(b.favorite) - Number(a.favorite) || b.modifiedAt - a.modifiedAt);
 
   return (
-    <div className="shelf-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div ref={root} className="shelf-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className="glass shelf-picker" role="dialog" aria-label={TITLES[shelf]} data-testid="library-picker">
         <div className="shelf-head">
-          <div className="tabs" role="group" aria-label="Type de fichier">
-            {(['image', 'video', 'audio'] as const).map((value) => (
-              <button key={value} type="button" className={shelf === value ? 'tab is-active' : 'tab'} aria-pressed={shelf === value} onClick={() => onShelf(value)}>
-                {{ image: 'Images', video: 'Vidéos', audio: 'Sons' }[value]}
-              </button>
-            ))}
-          </div>
+          {onShelf ? (
+            <Tabs chosen={shelf} label="Type de fichier">
+              {(['image', 'video', 'audio'] as const).map((value) => (
+                <button key={value} type="button" className={shelf === value ? 'tab is-active' : 'tab'} aria-pressed={shelf === value} onClick={() => onShelf(value)}>
+                  {{ image: 'Images', video: 'Vidéos', audio: 'Sons' }[value]}
+                </button>
+              ))}
+            </Tabs>
+          ) : (
+            <h2>{TITLES[shelf]}</h2>
+          )}
           <button type="button" className="pill quiet small shelf-close" aria-label="Fermer" onClick={onClose}>
             ×
           </button>
@@ -53,11 +65,15 @@ export const LibraryPicker = ({ shelf, onShelf, onPick, onClose }: { shelf: Shel
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
-        {files === null ? null : shown.length === 0 ? (
-          <p className="hint">{files.length === 0 ? 'Montre tes dossiers dans l’onglet Bibliothèque.' : 'Rien ici.'}</p>
+        {files === null ? (
+          <p className="hint shelf-loading" role="status">
+            <span className="spinner" aria-hidden="true" /> Chargement…
+          </p>
+        ) : shown.length === 0 ? (
+          <p className="hint">{files.length === 0 ? 'Montre tes dossiers dans l’onglet Bibliothèque.' : needle ? 'Rien à ce nom.' : 'Rien ici.'}</p>
         ) : (
           <ul className="shelf-list">
-            {shown.map((file) => (
+            {shown.slice(0, count).map((file) => (
               <li key={file.id}>
                 <button type="button" className="shelf-file" title={file.name} data-testid="picker-file" onClick={() => onPick(file)}>
                   {file.kind === 'image' && <img src={file.url} alt="" loading="lazy" decoding="async" />}
@@ -71,6 +87,13 @@ export const LibraryPicker = ({ shelf, onShelf, onPick, onClose }: { shelf: Shel
                 </button>
               </li>
             ))}
+            {shown.length > count && (
+              <li className="shelf-more">
+                <button type="button" className="pill quiet small" onClick={() => setCount(count + PAGE_SIZE)}>
+                  Afficher plus ({shown.length - count})
+                </button>
+              </li>
+            )}
           </ul>
         )}
       </div>

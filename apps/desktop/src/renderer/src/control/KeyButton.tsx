@@ -29,8 +29,19 @@ export const useKeyCapture = (active: boolean, onKey: (key: string) => void, onC
       const accelerator = acceleratorOf(event);
       if (accelerator) latest.current.onKey(accelerator);
     };
+    // Going elsewhere also changes your mind: otherwise the keys would stay taken from everything you type.
+    const cancel = () => latest.current.onCancel();
+    const onPointer = (event: PointerEvent) => {
+      if (!(event.target as Element | null)?.closest?.('.key-button.is-recording')) cancel();
+    };
     window.addEventListener('keydown', listen);
-    return () => window.removeEventListener('keydown', listen);
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', listen);
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('blur', cancel);
+    };
   }, [active]);
 };
 
@@ -46,7 +57,7 @@ export const KeyButton = ({ current, onChoose, testId }: { current: string | nul
   );
 
   return (
-    <button type="button" className="pill secondary small mono key-button" data-testid={testId} onClick={() => setRecording(!recording)}>
+    <button type="button" className={recording ? 'pill secondary small mono key-button is-recording' : 'pill secondary small mono key-button'} data-testid={testId} onClick={() => setRecording(!recording)}>
       {recording ? 'Appuie sur une touche…' : keyLabel(current)}
     </button>
   );

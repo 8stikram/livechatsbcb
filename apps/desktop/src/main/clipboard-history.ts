@@ -10,6 +10,8 @@ import { forgetMediaFile, registerMediaFile } from './media-files';
 
 const KEPT = 50;
 const POLL_MS = 1_000;
+// Reading a big picture takes a moment the game needs more, so it is looked at less often there.
+const POLL_IN_GAME_EVERY = 5;
 
 // A password manager marks what it copies so that no history keeps it.
 const PRIVATE_FORMATS = ['ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory'];
@@ -36,7 +38,7 @@ const readPicture = async (clipboard: Clipboard): Promise<Buffer | null> => {
   return Buffer.from(await (await item.getType('image/png')).arrayBuffer());
 };
 
-export const createClipboardHistory = (dir: string, clipboard: Clipboard, onChange: () => void) => {
+export const createClipboardHistory = (dir: string, clipboard: Clipboard, onChange: () => void, inGame: () => boolean = () => false) => {
   mkdirSync(dir, { recursive: true });
   const indexPath = join(dir, 'index.json');
   const pathOf = (id: string) => join(dir, `${id}.png`);
@@ -105,6 +107,11 @@ export const createClipboardHistory = (dir: string, clipboard: Clipboard, onChan
   };
 
   let timer: NodeJS.Timeout | null = null;
+  let ticks = 0;
+  const tick = () => {
+    ticks += 1;
+    if (!inGame() || ticks % POLL_IN_GAME_EVERY === 0) void poll();
+  };
 
   const change = (next: () => void) => {
     next();
@@ -115,7 +122,7 @@ export const createClipboardHistory = (dir: string, clipboard: Clipboard, onChan
   return {
     start: () => {
       void poll();
-      timer ??= setInterval(() => void poll(), POLL_MS);
+      timer ??= setInterval(tick, POLL_MS);
     },
     stop: () => {
       if (timer) clearInterval(timer);

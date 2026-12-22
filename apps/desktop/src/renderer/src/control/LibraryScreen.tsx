@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { keyLabel, ON_MAC, type AppState, type IncomingResult, type KeyChange, type LibraryFileView, type LibraryView, type RenameOutcome, type SavedView } from '../../../shared/ipc';
 import { ClipboardShelf, useClipboardShelf } from './ClipboardShelf';
 import { ConfirmButton } from './ConfirmButton';
-import { GlideList } from './glide';
+import { GlideList, Tabs } from './glide';
 import { IconPlay, IconStar, KindIcon } from './icons';
 import { useKeyCapture } from './KeyButton';
+import { SendButton } from './SendButton';
 import { keyChangeNote } from './KeysPanel';
 import { LazyVideo } from './LazyVideo';
 import { loadInEditor } from './load-editor';
@@ -150,6 +151,13 @@ const ShortcutBadge = ({ shortcut }: { shortcut: string | null }) =>
     </span>
   );
 
+// Everything the right click offers, in plain sight.
+const MoreButton = ({ onMenu }: { onMenu: () => void }) => (
+  <button type="button" className="round tiny more-button" title="Plus d’actions" aria-label="Plus d’actions" data-testid="library-menu" onClick={onMenu}>
+    ⋯
+  </button>
+);
+
 type TagProps = { onTags: (tags: string[]) => void; onPickTag: (tag: string) => void };
 
 const FileCard = ({
@@ -179,6 +187,7 @@ const FileCard = ({
       </span>
       <ShortcutBadge shortcut={file.shortcut} />
       <Star on={file.favorite} onChange={onFavorite} />
+      <MoreButton onMenu={onMenu} />
     </span>
     <Tags tags={file.tags} onChange={onTags} onPick={onPickTag} />
   </li>
@@ -220,6 +229,7 @@ const SoundRow = ({
     <span className="history-actions">
       <ShortcutBadge shortcut={file.shortcut} />
       <Star on={file.favorite} onChange={onFavorite} />
+      <MoreButton onMenu={onMenu} />
       <button type="button" className="pill secondary small" onClick={onUse}>
         Utiliser
       </button>
@@ -243,7 +253,7 @@ const SavedRow = ({
 }: {
   saved: SavedView;
   canSend: boolean;
-  onSend: () => void;
+  onSend: () => Promise<boolean>;
   onEdit: () => void;
   onRelocate: () => void;
   onFavorite: (on: boolean) => void;
@@ -280,6 +290,7 @@ const SavedRow = ({
       <span className="history-actions">
         <ShortcutBadge shortcut={saved.shortcut} />
         <Star on={saved.favorite} onChange={onFavorite} />
+        <MoreButton onMenu={onMenu} />
         <ConfirmButton label="Supprimer" confirmLabel="Vraiment ?" onConfirm={onDelete} />
         {missing > 0 ? (
           <button type="button" className="pill secondary small" onClick={onRelocate}>
@@ -290,10 +301,9 @@ const SavedRow = ({
             Modifier
           </button>
         )}
-        <button type="button" className="pill secondary small" disabled={!canSend || missing > 0} onClick={onSend}>
-          <IconPlay size={16} />
+        <SendButton disabled={!canSend || missing > 0} onSend={onSend}>
           Envoyer
-        </button>
+        </SendButton>
       </span>
     </li>
   );
@@ -360,6 +370,17 @@ export const LibraryScreen = ({
     () => setGivingKey(null),
   );
 
+  useEffect(() => {
+    if (!active) setGivingKey(null);
+  }, [active]);
+
+  const [sentName, setSentName] = useState<string | null>(null);
+  useEffect(() => {
+    if (sentName === null) return;
+    const timer = setTimeout(() => setSentName(null), 3_000);
+    return () => clearTimeout(timer);
+  }, [sentName]);
+
   const [listening, setListening] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [renaming, setRenaming] = useState<{ file: LibraryFileView; name: string } | null>(null);
@@ -383,6 +404,13 @@ export const LibraryScreen = ({
   }, [active]);
 
   useEffect(() => setShown(PAGE_SIZE), [category, search, sort, tag]);
+  // The row that could stop it is gone with its category.
+  useEffect(() => stopListening(), [category]);
+
+  const volume = state.settings.muted ? 0 : state.settings.volume / 100;
+  useEffect(() => {
+    if (player.current) player.current.volume = volume;
+  }, [volume, listening]);
 
   useEffect(() => {
     if (state.settings.clean) stopListening();
@@ -444,6 +472,7 @@ export const LibraryScreen = ({
       return;
     }
     element.src = file.url;
+    element.volume = volume;
     void element.play().catch(() => setListening(null));
     setListening(file.id);
   };
@@ -452,6 +481,7 @@ export const LibraryScreen = ({
     setError(null);
     const result = await window.liveChat.sendSaved(saved.id);
     if (!result.ok && result.error !== 'cancelled') setError(mediaErrorMessage(result.error));
+    return result.ok;
   };
 
   const editSaved = async (saved: SavedView) => {
@@ -479,7 +509,8 @@ export const LibraryScreen = ({
       return;
     }
     const result = await window.liveChat.sendLibraryFile(file.id, length);
-    if (!result.ok && result.error !== 'cancelled') setError(mediaErrorMessage(result.error));
+    if (result.ok) setSentName(file.name);
+    else if (result.error !== 'cancelled') setError(mediaErrorMessage(result.error));
   };
 
   const rename = async (event: FormEvent) => {
@@ -558,7 +589,7 @@ export const LibraryScreen = ({
   return (
     <section className="glass panel library" aria-label="Bibliothèque">
       <div className="library-bar">
-        <div className="tabs" role="group" aria-label="Catégories">
+        <Tabs chosen={category} label="Catégories">
           {CATEGORIES.map(([value, label]) => (
             <button
               key={value}
@@ -570,7 +601,7 @@ export const LibraryScreen = ({
               {label} <span className="mono library-count">{count(value)}</span>
             </button>
           ))}
-        </div>
+        </Tabs>
         <span className="spacer" />
         <input
           className="input library-search"
@@ -669,6 +700,11 @@ export const LibraryScreen = ({
           {error}
         </p>
       )}
+      {sentName !== null && (
+        <p className="hint" role="status" data-testid="library-sent">
+          ✓ Envoyé : {sentName}
+        </p>
+      )}
       {state.upload && (
         <p className="hint" role="status">
           {state.upload.paused ? (
@@ -697,8 +733,22 @@ export const LibraryScreen = ({
           <p className="hint">
             {category === 'saved' && !needle && !tag
               ? 'Prépare un LiveChat, puis sauvegarde-le avec un nom pour le renvoyer quand tu veux.'
-              : 'Essaie une autre catégorie, ou ajoute un dossier.'}
+              : needle || tag
+                ? 'Rien ne correspond dans cette catégorie.'
+                : 'Essaie une autre catégorie, ou ajoute un dossier.'}
           </p>
+          {(needle || tag) && (
+            <button
+              type="button"
+              className="pill secondary small"
+              onClick={() => {
+                setSearch('');
+                setTag(null);
+              }}
+            >
+              Effacer la recherche
+            </button>
+          )}
         </div>
       ) : (
         <div className="library-list scroll">
@@ -709,7 +759,7 @@ export const LibraryScreen = ({
                   key={saved.id}
                   saved={saved}
                   canSend={canSend}
-                  onSend={() => void sendSaved(saved)}
+                  onSend={() => sendSaved(saved)}
                   onEdit={() => void editSaved(saved)}
                   onRelocate={() => void relocate(saved)}
                   onFavorite={(on) => void window.liveChat.setSavedFavorite(saved.id, on).then(setLibrary)}

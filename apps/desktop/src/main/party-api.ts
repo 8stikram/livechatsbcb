@@ -49,6 +49,15 @@ const failure = async (response: Response | null): Promise<{ ok: false; error: A
   return { ok: false, error: parsed.success ? parsed.data.error : 'network' };
 };
 
+// The connection can drop in the middle of an answer: that is no answer, like any other lost connection.
+const answerOf = async <T>(
+  response: Response,
+  schema: { safeParse(raw: unknown): { success: true; data: T } | { success: false } },
+): Promise<ApiResult<T>> => {
+  const parsed = schema.safeParse(await response.json().catch(() => undefined));
+  return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: 'network' };
+};
+
 const sessionFrom = async (response: Response | null): Promise<ApiResult<SessionResponse>> => {
   if (!response?.ok) return failure(response);
   const session = SessionResponseSchema.safeParse(await response.json().catch(() => undefined));
@@ -58,13 +67,14 @@ const sessionFrom = async (response: Response | null): Promise<ApiResult<Session
 export const startLogin = async (challenge: string, port: number): Promise<ApiResult<string>> => {
   const response = await request('/v1/auth/start', { challenge, port });
   if (!response?.ok) return failure(response);
-  return { ok: true, value: AuthStartResponseSchema.parse(await response.json()).url };
+  const started = await answerOf(response, AuthStartResponseSchema);
+  return started.ok ? { ok: true, value: started.value.url } : started;
 };
 
 export const redeemLogin = async (ticket: string, verifier: string): Promise<ApiResult<AuthRedeemResponse>> => {
   const response = await request('/v1/auth/redeem', { ticket, verifier });
   if (!response?.ok) return failure(response);
-  return { ok: true, value: AuthRedeemResponseSchema.parse(await response.json()) };
+  return answerOf(response, AuthRedeemResponseSchema);
 };
 
 export const logout = async (accountToken: string): Promise<void> => {
@@ -124,7 +134,8 @@ export const joinGuild = async (accountToken: string, guildId: string) =>
 export const rotateCode = async (session: SessionResponse): Promise<ApiResult<string>> => {
   const response = await request(`/v1/parties/${session.partyId}/rotate-code`, {}, session.token);
   if (!response?.ok) return failure(response);
-  return { ok: true, value: RotateCodeResponseSchema.parse(await response.json()).code };
+  const rotated = await answerOf(response, RotateCodeResponseSchema);
+  return rotated.ok ? { ok: true, value: rotated.value.code } : rotated;
 };
 
 export const leaveParty = async (session: SessionResponse): Promise<ApiResult<null>> => {
@@ -142,7 +153,7 @@ const mediaPath = (session: SessionResponse, mediaId: string) => `/v1/parties/${
 export const createMedia = async (session: SessionResponse, draft: MediaDraft): Promise<ApiResult<CreateMediaResponse>> => {
   const response = await request(`/v1/parties/${session.partyId}/media`, draft, session.token);
   if (!response?.ok) return failure(response);
-  return { ok: true, value: CreateMediaResponseSchema.parse(await response.json()) };
+  return answerOf(response, CreateMediaResponseSchema);
 };
 
 export const putMediaPart = async (
@@ -169,7 +180,7 @@ export const putMediaPart = async (
   }
 
   if (!response?.ok) return failure(response);
-  return { ok: true, value: UploadedPartSchema.parse(await response.json()) };
+  return answerOf(response, UploadedPartSchema);
 };
 
 export const completeMedia = async (

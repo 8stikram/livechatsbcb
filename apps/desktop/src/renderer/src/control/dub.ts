@@ -137,6 +137,7 @@ export class DubPlayback {
   private source: AudioBufferSourceNode | null = null;
   private frame = 0;
   private timer = 0;
+  private calls = 0;
 
   async play(
     video: HTMLVideoElement | null,
@@ -145,17 +146,21 @@ export class DubPlayback {
     take: AudioBuffer | null,
     onLevel: (level: number) => void,
     onEnd?: () => void,
+    volume = 1,
   ): Promise<void> {
     this.stop();
+    const call = this.calls;
     if (video) {
       video.pause();
-      video.volume = ORIGINAL_VOLUME;
+      video.volume = ORIGINAL_VOLUME * volume;
       video.currentTime = clipStartMs / 1_000;
       await new Promise<void>((resolve) => {
         const done = () => resolve();
         video.addEventListener("seeked", done, { once: true });
         window.setTimeout(done, 600);
       });
+      // Stopped, or another one started, while the video was getting there.
+      if (call !== this.calls) return;
     }
     const context = new AudioContext();
     this.context = context;
@@ -164,7 +169,9 @@ export class DubPlayback {
       analyser.fftSize = 512;
       const source = context.createBufferSource();
       source.buffer = take;
-      source.connect(analyser).connect(context.destination);
+      const loudness = context.createGain();
+      loudness.gain.value = volume;
+      source.connect(analyser).connect(loudness).connect(context.destination);
       source.start();
       this.source = source;
       const data = new Uint8Array(analyser.fftSize);
@@ -188,6 +195,7 @@ export class DubPlayback {
   private videoOf: HTMLVideoElement | null = null;
 
   stop(): void {
+    this.calls += 1;
     cancelAnimationFrame(this.frame);
     window.clearTimeout(this.timer);
     try {

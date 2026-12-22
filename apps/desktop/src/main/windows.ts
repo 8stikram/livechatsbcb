@@ -33,7 +33,17 @@ export const openInBrowser = (url: string): void => {
   }
 };
 
+const RELOAD_AFTER_CRASH_MS = 1_000;
+
 const lockDown = (window: BrowserWindow): void => {
+  // The page can be taken down by the graphics driver or by Windows short of memory: it comes back by itself.
+  window.webContents.on('render-process-gone', (_event, { reason }) => {
+    if (reason === 'clean-exit') return;
+    console.error('A page stopped:', reason);
+    setTimeout(() => {
+      if (!window.isDestroyed()) window.webContents.reload();
+    }, RELOAD_AFTER_CRASH_MS);
+  });
   window.removeMenu();
   window.webContents.setWindowOpenHandler(({ url }) => {
     openInBrowser(url);

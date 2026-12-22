@@ -73,22 +73,28 @@ const useNow = (every: number, running: boolean): number => {
   return now;
 };
 
-const PollStarter = () => {
-  const [question, setQuestion] = useState('');
-  const [options, setOptions] = useState(['', '']);
+type PollDraft = { question: string; options: string[] };
+const EMPTY_POLL: PollDraft = { question: '', options: ['', ''] };
+
+const PollStarter = ({ draft, onDraft }: { draft: PollDraft; onDraft: (draft: PollDraft) => void }) => {
+  const { question, options } = draft;
+  const setQuestion = (next: string) => onDraft({ ...draft, question: next });
+  const setOptions = (next: string[]) => onDraft({ ...draft, options: next });
+  const [failed, setFailed] = useState(false);
   const filled = options.map((option) => option.trim()).filter(Boolean);
   const ready = question.trim() !== '' && filled.length >= MIN_POLL_OPTIONS;
 
-  const start = (event: FormEvent) => {
+  const start = async (event: FormEvent) => {
     event.preventDefault();
     if (!ready) return;
-    void window.liveChat.startPoll(question.trim(), filled);
-    setQuestion('');
-    setOptions(['', '']);
+    // What was typed stays when it couldn't leave.
+    const started = await window.liveChat.startPoll(question.trim(), filled);
+    setFailed(!started);
+    if (started) onDraft(EMPTY_POLL);
   };
 
   return (
-    <form className="poll-form" onSubmit={start} data-testid="poll-form">
+    <form className="poll-form" onSubmit={(event) => void start(event)} data-testid="poll-form">
       <input
         className="input"
         value={question}
@@ -122,6 +128,11 @@ const PollStarter = () => {
           Lancer, 30 s
         </button>
       </div>
+      {failed && (
+        <p className="error" role="alert">
+          Pas de connexion : le sondage n’est pas parti. Réessaie.
+        </p>
+      )}
     </form>
   );
 };
@@ -177,6 +188,8 @@ const Polls = ({ poll, active }: { poll: PollView | null; active: boolean }) => 
   const now = useNow(500, active && poll !== null);
   const shown = poll && (!poll.done || now < poll.endsAt + POLL_RESULT_SHOWN_MS) ? poll : null;
   const [starting, setStarting] = useState(false);
+  // Kept here, so that a friend's poll in between doesn't lose what was being written.
+  const [draft, setDraft] = useState(EMPTY_POLL);
   useEffect(() => {
     if (poll && !poll.done) setStarting(false);
   }, [poll?.id, poll?.done]);
@@ -193,7 +206,7 @@ const Polls = ({ poll, active }: { poll: PollView | null; active: boolean }) => 
         )}
       </h2>
       {starting && !open ? (
-        <PollStarter />
+        <PollStarter draft={draft} onDraft={setDraft} />
       ) : shown ? (
         <PollBoard poll={shown} now={now} />
       ) : (
@@ -262,6 +275,13 @@ const Members = ({
   const { current } = state.queue;
   const liveSender = current?.startAt != null && !current.hiddenForMe ? current.senderId : null;
 
+  const openMenu = (memberId: string) => {
+    if (memberId === party.memberId) return;
+    void window.liveChat.showMemberMenu(memberId).then((choice) => {
+      if (choice) void window.liveChat.ignoreMember(memberId, choice);
+    });
+  };
+
   const run = async (action: () => Promise<ActionResult>) => {
     setError(null);
     const result = await action();
@@ -289,12 +309,7 @@ const Members = ({
               data-testid="member"
               title="Voir ses LiveChats"
               onClick={() => onOpenHistory(member.id)}
-              onContextMenu={() => {
-                if (member.id === party.memberId) return;
-                void window.liveChat.showMemberMenu(member.id).then((choice) => {
-                  if (choice) void window.liveChat.ignoreMember(member.id, choice);
-                });
-              }}
+              onContextMenu={() => openMenu(member.id)}
             >
               <Avatar
                 className={member.id === liveSender ? 'avatar is-large has-ring is-live' : 'avatar is-large'}
@@ -324,7 +339,7 @@ const Members = ({
                 )}
                 {member.ignored && (
                   <span className="row-sub" data-testid="member-ignored">
-                    Ignoré{member.ignored.until ? ` encore ${minutesLeft(member.ignored.until)} min` : ''}, clic droit pour changer
+                    Ignoré{member.ignored.until ? ` encore ${minutesLeft(member.ignored.until)} min` : ''}, « ⋯ » pour changer
                   </span>
                 )}
               </span>
@@ -358,6 +373,21 @@ const Members = ({
               >
                 Ses LiveChats
               </button>
+              {member.id !== party.memberId && (
+                <button
+                  type="button"
+                  className="round tiny more-button"
+                  title={`Ignorer ${member.name}…`}
+                  aria-label={`Ignorer ${member.name}`}
+                  data-testid="member-menu"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openMenu(member.id);
+                  }}
+                >
+                  ⋯
+                </button>
+              )}
               {member.online && <span className="dot is-online" title="En ligne" />}
             </li>
           );

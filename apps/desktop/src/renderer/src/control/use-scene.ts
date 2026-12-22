@@ -168,7 +168,6 @@ export const useScene = () => {
     );
 
   const clearStage = () => {
-    setFiles([]);
     setTimeline(EMPTY);
     setSelected(null);
     setClipState(null);
@@ -327,9 +326,21 @@ export const useScene = () => {
         if (!next) return current;
         return { stage: next, past: [...current.past, current.stage], future: rest, gesture: null };
       }),
-    clearStage,
+    // What was on it when it was sent. A picture added meanwhile stays, for the next one.
+    clearSent: () => {
+      const sent = new Set(layers.map(({ key }) => key));
+      const left = stageNow.current.layers.filter(({ key }) => !sent.has(key));
+      const leftSound = stageNow.current.soundId === soundId ? null : stageNow.current.soundId;
+      const used = new Set([...left.map(({ fileId }) => fileId), leftSound]);
+      const gone = new Set(files.map(({ id }) => id).filter((id) => !used.has(id)));
+      for (const id of gone) void window.liveChat.forgetSceneFile(id);
+      clearStage();
+      setFiles((known) => known.filter(({ id }) => !gone.has(id)));
+      if (left.length > 0 || leftSound) setTimeline({ ...EMPTY, stage: { layers: left, soundId: leftSound } });
+    },
     forgetAll: () => {
       for (const { id } of files) void window.liveChat.forgetSceneFile(id);
+      setFiles([]);
       clearStage();
     },
     load: (loaded: LoadedScene) => {

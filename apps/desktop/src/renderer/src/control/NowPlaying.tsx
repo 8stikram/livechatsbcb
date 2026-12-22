@@ -126,7 +126,7 @@ const usePageVisible = (): boolean => {
 };
 
 const HIDDEN_TEXT: Record<HiddenReason, string> = {
-  clean: 'Mode clean : rien ne s’affiche chez toi.',
+  clean: 'Arrêté : rien ne s’affiche chez toi.',
   ignored: 'Tu ignores cette personne pour le moment.',
   cut: 'Coupé chez toi : durée max atteinte.',
   skipped: 'Passé pour toi. Les autres le voient encore.',

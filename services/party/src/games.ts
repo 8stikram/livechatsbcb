@@ -95,6 +95,9 @@ export type StoredGame = {
   showing: string | null;
   // Doublage: how many videos are played, chosen in the lobby. 0 is all of them.
   chosenRounds: number;
+  // Devine Vite: turns in a row where nobody found anything, and when the last word was found.
+  idleTurns: number;
+  foundAt: number;
 };
 
 // A finished game still shows its ranking for a while.
@@ -391,7 +394,7 @@ export const setReady = (
   now: number,
   scale: number,
 ): boolean => {
-  if (game.phase !== "lobby" || !game.players.includes(memberId)) return false;
+  if (game.phase !== "lobby" || !game.players.includes(memberId) || game.ready.includes(memberId) === ready) return false;
   game.ready = game.ready.filter((id) => id !== memberId);
   if (ready) game.ready.push(memberId);
   armLobby(game, now, scale);
@@ -421,6 +424,26 @@ export const leave = (
     finish(game, now, "stopped");
     return true;
   }
+  // What they voted goes with them, and so do the votes against them.
+  game.votes = Object.fromEntries(Object.entries(game.votes).filter(([voter, choice]) => voter !== memberId && choice !== memberId));
+  // Undercover: the one to find is gone, so there is nothing left to look for. Straight to the reveal.
+  if (game.kind === "undercover" && game.answer === memberId && (game.phase === "write" || game.phase === "vote")) {
+    game.votes = {};
+    game.turn = null;
+    game.turnOrder = [];
+    game.phase = "vote";
+    game.endsAt = now;
+    return true;
+  }
+  // Qui l'a envoyé: what they sent can't be guessed any more.
+  if (game.kind === "who") {
+    game.order = game.order.filter((id) => ownerOf(game, id) !== memberId);
+    if (game.phase === "collect") game.pool = game.pool.filter(({ ownerId }) => ownerId !== memberId);
+    if (game.phase === "vote" && ownerOf(game, game.current[0] ?? "") === memberId) {
+      game.votes = {};
+      game.endsAt = now;
+    }
+  }
   // Their turn to write goes to the next one at once.
   if (game.turn === memberId) {
     if (game.kind === "guess") nextSpeaker(game, now, scale);
@@ -437,6 +460,7 @@ export const setLook = (game: StoredGame, memberId: string, look: DubLook): bool
   const fitted = Object.fromEntries(
     Object.entries(DUB_LOOK_PARTS).map(([part, count]) => [part, Math.min(count - 1, Math.max(0, look[part as keyof DubLook]))]),
   ) as DubLook;
+  if (JSON.stringify(game.looks[memberId]) === JSON.stringify(fitted)) return false;
   game.looks[memberId] = fitted;
   return true;
 };
@@ -552,6 +576,8 @@ export const createGame = (
     looks: {},
     showing: null,
     chosenRounds: 0,
+    idleTurns: 0,
+    foundAt: 0,
   };
 };
 
@@ -707,9 +733,14 @@ const buildDeck = (game: StoredGame): string[] => {
   return shuffle(deck);
 };
 
+const FOUND_GAP_MS = 700;
 export const found = (game: StoredGame, memberId: string, finderId: string, now: number, scale: number): boolean => {
   if (game.kind !== "guess" || game.phase !== "write" || game.turn !== memberId) return false;
   if (finderId === memberId || !game.players.includes(finderId) || game.pile.length === 0) return false;
+  // The second half of a double click would count a word nobody has seen.
+  if (now - game.foundAt < FOUND_GAP_MS * scale) return false;
+  game.foundAt = now;
+  game.idleTurns = 0;
   // A point for whoever found it, and one for whoever made them find it.
   for (const id of [memberId, finderId]) game.scores[id] = (game.scores[id] ?? 0) + 1;
   game.pile.shift();
@@ -762,6 +793,7 @@ export const vote = (
   if (
     game.phase !== "vote" ||
     !game.players.includes(memberId) ||
+    game.votes[memberId] === choice ||
     sitsOut(game, memberId) ||
     choice === memberId ||
     !choices(game, memberId).includes(choice)
@@ -890,7 +922,9 @@ const fillJokes = (game: StoredGame): void => {
 
 // The next duel of the round, or the next round.
 const nextDuel = (game: StoredGame, now: number, scale: number): void => {
-  const next = game.order.shift();
+  let next = game.order.shift();
+  // Someone who left before writing leaves no duel to vote on.
+  while (next && authorsOf(game, next).filter((id) => game.players.includes(id)).length < 2) next = game.order.shift();
   if (next) {
     game.current = [next];
     return enter(game, "vote", now, scale);
@@ -988,6 +1022,7 @@ const nextQuestion = (game: StoredGame, now: number, scale: number, history: Sto
 
 const score = (game: StoredGame): void => {
   const add = (id: string, points: number) => {
+    if (!game.players.includes(id)) return;
     game.scores[id] = (game.scores[id] ?? 0) + points;
   };
   const counts = tally(game.votes);
@@ -1080,7 +1115,12 @@ export const advance = (game: StoredGame, now: number, scale: number, history: S
       if (game.kind === "question") return showNext(game, now, scale);
       // Undercover: time ran out on this turn, the next one posts.
       if (game.kind === "undercover") return nextTurn(game, now, scale);
-      if (game.kind === "guess") return nextSpeaker(game, now, scale);
+      if (game.kind === "guess") {
+        // Two laps where nobody found anything: everybody is away, so it stops instead of turning forever.
+        game.idleTurns += 1;
+        if (game.idleTurns >= 2 * game.players.length) return finish(game, now, "stopped");
+        return nextSpeaker(game, now, scale);
+      }
       if (game.kind === "joke") {
         fillJokes(game);
         return nextDuel(game, now, scale);
@@ -1323,7 +1363,8 @@ export const gameView = (game: StoredGame, memberId: string): Game => {
           ? takeBy(game, memberId) ? 1 : 0
           : sentBy(game, memberId).length,
     // Qui l'a envoyé: nobody sees who is done, only how many.
-    acted: game.kind === "who" ? [] : acted(game),
+    // Meilleure blague: the two who don't vote are the authors, so only real votes show.
+    acted: game.kind === "who" ? [] : game.kind === "joke" && game.phase === "vote" ? acted(game).filter((id) => id in game.votes) : acted(game),
     doneCount: acted(game).length,
     myChoice: game.votes[memberId] ?? null,
     answer: shown ? game.answer : null,

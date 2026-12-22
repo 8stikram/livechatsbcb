@@ -32,6 +32,9 @@ const RENEW_TOKENS_MARGIN_MS = 60 * MINUTE;
 // 10 GB stored, of which updates may use 600 MB, and 1 million paid-class operations a month.
 const MEDIA_STORAGE_CAP_BYTES = 8 * 1024 * 1024 * 1024;
 const MONTHLY_CLASS_A_CAP = 900_000;
+// Half of a day's share of the month: enough for a hundred of the largest videos, and one broken app can't use up the month.
+const DAILY_CLASS_A_PER_ACCOUNT = 15_000;
+const RETRY_CLEANUP_MS = 5 * MINUTE;
 const UPLOAD_WINDOW_MS = 120 * MINUTE;
 
 type Limit = { max: number; windowMs: number };
@@ -403,8 +406,15 @@ export class Directory extends DurableObject<Env> {
     size: number,
     contentType: string,
     classAOperations: number,
-  ): Promise<{ ok: true; uploadId: string } | { ok: false; error: 'storage_full' }> {
-    const month = new Date().toISOString().slice(0, 7);
+    accountId: string,
+  ): Promise<{ ok: true; uploadId: string } | { ok: false; error: 'storage_full' | 'rate_limited' }> {
+    const today = new Date().toISOString().slice(0, 10);
+    const month = today.slice(0, 7);
+    // Kept in the same table: a day and an account, instead of a month.
+    const share = `${today}:${accountId}`;
+    const [mine] = this.ctx.storage.sql.exec<{ class_a: number }>('SELECT class_a FROM r2_usage WHERE month = ?', share).toArray();
+    const used = (mine?.class_a ?? 0) + classAOperations;
+    if (used > DAILY_CLASS_A_PER_ACCOUNT) return { ok: false, error: 'rate_limited' };
     const [stored] = this.ctx.storage.sql
       .exec<{ total: number }>('SELECT COALESCE(SUM(size), 0) AS total FROM media_storage')
       .toArray();
@@ -413,6 +423,8 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     const operations = (usage?.class_a ?? 0) + classAOperations;
     if ((stored?.total ?? 0) + size > MEDIA_STORAGE_CAP_BYTES || operations > MONTHLY_CLASS_A_CAP) {
+      // In case the last cleanup never got to plan the next one.
+      this.scheduleCleanup();
       return { ok: false, error: 'storage_full' };
     }
 
@@ -425,9 +437,17 @@ export class Directory extends DurableObject<Env> {
       Date.now() + UPLOAD_WINDOW_MS,
     );
     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO r2_usage (month, class_a) VALUES (?, ?)', month, operations);
+    if (!mine) this.ctx.storage.sql.exec("DELETE FROM r2_usage WHERE month LIKE '%:%' AND month < ?", today);
+    this.ctx.storage.sql.exec('INSERT OR REPLACE INTO r2_usage (month, class_a) VALUES (?, ?)', share, used);
     this.scheduleCleanup();
 
-    const upload = await this.env.MEDIA.createMultipartUpload(key, { httpMetadata: { contentType } });
+    const upload = await this.env.MEDIA.createMultipartUpload(key, { httpMetadata: { contentType } }).catch(() => null);
+    if (!upload) {
+      // Nothing was started, so nothing keeps the space.
+      this.ctx.storage.sql.exec('DELETE FROM media_storage WHERE key = ?', key);
+      this.scheduleCleanup();
+      return { ok: false, error: 'storage_full' };
+    }
     this.ctx.storage.sql.exec('UPDATE media_storage SET upload_id = ? WHERE key = ?', upload.uploadId, key);
     return { ok: true, uploadId: upload.uploadId };
   }
@@ -458,7 +478,13 @@ export class Directory extends DurableObject<Env> {
     await this.env.MEDIA.resumeMultipartUpload(key, uploadId)
       .abort()
       .catch(() => {});
-    await this.env.MEDIA.delete(key);
+    try {
+      await this.env.MEDIA.delete(key);
+    } catch {
+      // The storage is having a bad moment: tried again a little later, and the others are not held up.
+      this.ctx.storage.sql.exec('UPDATE media_storage SET expires_at = ? WHERE key = ?', Date.now() + RETRY_CLEANUP_MS, key);
+      return;
+    }
     this.ctx.storage.sql.exec('DELETE FROM media_storage WHERE key = ?', key);
   }
 

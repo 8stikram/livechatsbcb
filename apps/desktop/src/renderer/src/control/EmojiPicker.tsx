@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLeave } from './leave';
 
 type Emoji = { u: string; l: string; g: number; t: string };
 
@@ -36,6 +37,15 @@ const readRecent = (): string[] => {
   } catch {
     return [];
   }
+};
+
+const Panel = ({ children }: { children: ReactNode }) => {
+  const ref = useLeave<HTMLDivElement>();
+  return (
+    <div ref={ref} className="emoji-panel" role="dialog" aria-label="Choisir un emoji">
+      {children}
+    </div>
+  );
 };
 
 export const EmojiButton = ({ onPick }: { onPick: (emoji: string) => void }) => {
@@ -94,7 +104,7 @@ export const EmojiButton = ({ onPick }: { onPick: (emoji: string) => void }) => 
         <span aria-hidden="true">😀</span> Emoji
       </button>
       {open && (
-        <div className="emoji-panel" role="dialog" aria-label="Choisir un emoji">
+        <Panel>
           <input
             className="input"
             autoFocus
@@ -131,7 +141,7 @@ export const EmojiButton = ({ onPick }: { onPick: (emoji: string) => void }) => 
             {grid(shown, '')}
             {needle && all && shown.length === 0 && <p className="hint">Aucun emoji trouvé.</p>}
           </div>
-        </div>
+        </Panel>
       )}
     </div>
   );

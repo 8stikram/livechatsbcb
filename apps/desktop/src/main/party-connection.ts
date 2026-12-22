@@ -30,6 +30,9 @@ const SILENCE_LIMIT_MS = 7_000;
 const CONNECT_LIMIT_MS = 5_000;
 const CLOCK_SAMPLES = 4;
 
+// Shut out of the party, what was going on there goes on without this PC.
+const NOTHING_GOING_ON = { queue: [], poll: null, game: null };
+
 export type ConnectionSnapshot = {
   status: ConnectionStatus;
   code: string | null;
@@ -87,6 +90,7 @@ export class PartyConnection {
   reconnectNow(): void {
     if (this.stopped) return;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.attempts = 0;
     this.dropSocket();
     this.publish({ status: 'connecting' });
@@ -129,8 +133,8 @@ export class PartyConnection {
     this.send({ t: 'status', activity, note, game });
   }
 
-  startPoll(question: string, options: string[]): void {
-    this.send({ t: 'poll', question, options });
+  startPoll(question: string, options: string[]): boolean {
+    return this.send({ t: 'poll', question, options });
   }
 
   vote(pollId: string, choice: number): void {
@@ -141,8 +145,8 @@ export class PartyConnection {
     this.send({ t: 'game-start', kind });
   }
 
-  gameSay(gameId: string, text: string, entryId?: string): void {
-    this.send({ t: 'game-say', gameId, text, ...(entryId ? { entryId } : {}) });
+  gameSay(gameId: string, text: string, entryId?: string): boolean {
+    return this.send({ t: 'game-say', gameId, text, ...(entryId ? { entryId } : {}) });
   }
 
   gameFound(gameId: string, finderId: string): void {
@@ -179,8 +183,10 @@ export class PartyConnection {
     this.send({ t: 'game-rounds', gameId, rounds });
   }
 
-  private send(message: ClientMessage): void {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
+  private send(message: ClientMessage): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(message));
+    return true;
   }
 
   private open(): void {
@@ -279,16 +285,17 @@ export class PartyConnection {
     switch (code) {
       case CloseCode.Unauthorized:
       case CloseCode.Removed:
+        this.publish({ status: 'reconnecting', ...NOTHING_GOING_ON });
         this.listener.onSessionRevoked(code);
         return;
       case CloseCode.Replaced:
-        this.publish({ status: 'replaced', members: [] });
+        this.publish({ status: 'replaced', members: [], ...NOTHING_GOING_ON });
         return;
       case CloseCode.UpdateRequired:
-        this.publish({ status: 'update_required', members: [] });
+        this.publish({ status: 'update_required', members: [], ...NOTHING_GOING_ON });
         return;
       case CloseCode.PartyFull:
-        this.publish({ status: 'party_full', members: [] });
+        this.publish({ status: 'party_full', members: [], ...NOTHING_GOING_ON });
         this.scheduleRetry();
         return;
       default:

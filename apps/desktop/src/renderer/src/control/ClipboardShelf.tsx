@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ClipView, IncomingResult } from '../../../shared/ipc';
+import { ConfirmButton } from './ConfirmButton';
 import { Star } from './LibraryScreen';
 
 // The pictures copied while the app ran. They stay on this PC; a click puts one in the LiveChat.
@@ -38,15 +39,11 @@ export const ClipboardShelf = ({
       <button type="button" className="pill quiet small" data-testid="clipboard-pause" onClick={() => void window.liveChat.pauseClipboard(!paused)}>
         {paused ? 'Reprendre' : 'Pause'}
       </button>
-      <button
-        type="button"
-        className="pill quiet small"
-        data-testid="clipboard-clear"
-        disabled={!items.some((item) => !item.starred)}
-        onClick={() => void window.liveChat.clearClipboard()}
-      >
-        Vider
-      </button>
+      {items.some((item) => !item.starred) && (
+        <span data-testid="clipboard-clear">
+          <ConfirmButton label="Vider" confirmLabel="Tout effacer ?" onConfirm={() => void window.liveChat.clearClipboard()} />
+        </span>
+      )}
     </div>
     {paused && (
       <p className="hint" role="status">
@@ -78,15 +75,7 @@ export const ClipboardShelf = ({
                 <span data-testid="clipboard-star" title="Une étoile la garde pour toujours, même après « Vider »">
                   <Star on={item.starred} onChange={(on) => void window.liveChat.starClipboardImage(item.id, on)} />
                 </span>
-                <button
-                  type="button"
-                  className="pill quiet small"
-                  title="Retirer"
-                  aria-label="Retirer"
-                  onClick={() => void window.liveChat.removeClipboardImage(item.id)}
-                >
-                  ×
-                </button>
+                <ConfirmButton title="Retirer" label="×" confirmLabel="Effacer ?" onConfirm={() => void window.liveChat.removeClipboardImage(item.id)} />
               </span>
             </li>
           ))}

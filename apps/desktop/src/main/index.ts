@@ -44,7 +44,7 @@ import {
   type SessionResponse,
 } from '@livechatsbcb/protocol';
 import {
-  type MelodyCallResult, IpcChannel, isNewerVersion, keyLabel, DEFAULT_SETTINGS, WHEEL_SIZE, type ActionKey, type KeyChange, type ExternalFiles, type IncomingError, type IncomingResult, type ActionResult, type DubVideoChoice, type GameSendResult, type GameInviteView, type GameReactionView, type HiddenReason, type IgnoreChoice, type MemberView, type AppState, type DraftMedia, type DraftSlot, type FileMenuAction, type HistoryView, type PickResult, type PlaybackView, type SavedMenuAction, type SceneFile, type SceneResult } from '../shared/ipc';
+  type MelodyCallResult, IpcChannel, isNewerVersion, keyLabel, DEFAULT_SETTINGS, WHEEL_SIZE, type ActionError, type ActionKey, type KeyChange, type ExternalFiles, type IncomingError, type IncomingResult, type ActionResult, type DubVideoChoice, type GameSendResult, type GameInviteView, type GameReactionView, type HiddenReason, type IgnoreChoice, type MemberView, type AppState, type DraftMedia, type DraftSlot, type FileMenuAction, type HistoryView, type PickResult, type PlaybackView, type SavedMenuAction, type SceneFile, type SceneResult } from '../shared/ipc';
 import { registerAppScheme, serveRenderer } from './app-protocol';
 import { loginWithDiscord } from './discord-login';
 import { Library, type SavedFile } from './library';
@@ -104,9 +104,14 @@ const WheelChoiceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('file'), fileId: z.string(), durationMs: z.number() }),
 ]);
 
+const GAME_FILE_RETRY_MS = 15_000;
+const QUEUE_OVER_MARGIN_MS = 5_000;
+// Answers that mean the place in the party is really gone.
+const LOST_FOR_GOOD: readonly ActionError[] = ['forbidden', 'code_not_found', 'not_found', 'unauthorized', 'invalid_request'];
+
 const ACTION_KEYS: readonly ActionKey[] = ['cleanKey', 'skipKey', 'skipMineKey', 'wheelKey'];
 const ACTION_NAMES: Record<ActionKey, string> = {
-  cleanKey: 'Mode clean',
+  cleanKey: 'Arrêter / Reprendre',
   skipKey: 'Passer pour tout le monde',
   skipMineKey: 'Passer pour moi',
   wheelKey: 'Ouvrir la roue',
@@ -203,7 +208,15 @@ function start(): void {
   const library = new Library(app.getPath('userData'));
   type DraftFile = SavedFile & { fileId: string };
   const draft: Record<DraftSlot, DraftFile | null> = { picture: null, sound: null };
-  let upload: { name: string; percent: number; paused: boolean; controller: AbortController } | null = null;
+  // Several can leave at once, in the games. The one shown is the oldest.
+  type Sending = { name: string; percent: number; paused: boolean; controller: AbortController };
+  const uploads = new Set<Sending>();
+  let upload: Sending | null = null;
+  const trackUpload = (sending: Sending, on: boolean): void => {
+    if (on) uploads.add(sending);
+    else uploads.delete(sending);
+    [upload = null] = uploads;
+  };
   let quitting = false;
   let localReplay: { key: string; historyId: string; item: HistoryItem; startAt: number | null } | null = null;
   let localReplayTimer: NodeJS.Timeout | undefined;
@@ -267,7 +280,16 @@ function start(): void {
     for (const file of files) {
       if (gameFiles.has(file.id)) continue;
       gameFiles.add(file.id);
-      void cache.fetchForMe(gameKey(file.id), session, [file]).then(() => publishState());
+      void cache.fetchForMe(gameKey(file.id), session, [file]).then((there) => {
+        publishState();
+        // Tried again while the game that needs it is still there.
+        if (!there && gameFilesOf === game.id)
+          setTimeout(() => {
+            if (gameFilesOf !== game.id || store.session !== session) return;
+            gameFiles.delete(file.id);
+            syncGameFiles(session, connection?.current().game ?? null);
+          }, GAME_FILE_RETRY_MS);
+      });
     }
   };
 
@@ -587,6 +609,15 @@ function start(): void {
 
   // A poll is on everyone's screen while it runs, then its winner for a moment. The overlay counts the same time.
   const POLL_RESULT_MS = 8_000;
+  // Cut off from the party, nobody says that something ended: once its time is over, it is.
+  const queueNow = (): QueueItem[] => {
+    const snapshot = connection?.current();
+    if (!connection || !snapshot) return [];
+    const [head] = snapshot.queue;
+    const over = head?.startAt != null && connection.toLocalTime(head.startAt) + head.durationMs + QUEUE_OVER_MARGIN_MS < Date.now();
+    return snapshot.status !== 'online' && over ? [] : snapshot.queue;
+  };
+
   let pollRunning: string | null = null;
   let pollResultUntil = 0;
   const pollOnScreen = (): boolean => {
@@ -609,7 +640,7 @@ function start(): void {
   const syncOverlay = (): void => {
     if (stageWindow.isDestroyed()) return;
 
-    const head = connection?.current().queue[0];
+    const head = queueNow()[0];
     const playing = head?.startAt != null && hiddenReason(head) === null && !excludedNow();
     // Asked for on this PC, like the test: it shows even for someone who keeps the overlay off.
     const showsPoll =
@@ -645,8 +676,10 @@ function start(): void {
 
   // An old version ends up shut out of the party, so nobody has to think of it. Never in the middle of anything.
   const syncRestart = (): void => {
+    const snapshot = connection?.current();
+    const partyGameOn = snapshot?.status === 'online' && ((snapshot.game && snapshot.game.phase !== 'done') || (snapshot.poll && !snapshot.poll.done));
     // Nor in game: closing and opening the app there can make the game stutter or lose the front.
-    const busy = upload || localReplay || login || keeping.size > 0 || connection?.current().queue.length || gameWatch.isPlaying;
+    const busy = upload || localReplay || login || keeping.size > 0 || queueNow().length > 0 || gameWatch.isPlaying || partyGameOn;
     const status = updater.current();
     const triedAlready = status.state === 'ready' && failedUpdate() === status.version;
     restartCountdown.sync(!quitting && status.state === 'ready' && !triedAlready && !busy);
@@ -761,7 +794,7 @@ function start(): void {
   };
 
   const leaveConnection = (): void => {
-    upload?.controller.abort();
+    for (const { controller } of uploads) controller.abort();
     stopLocalReplay();
     connection?.stop();
     connection = null;
@@ -891,6 +924,7 @@ function start(): void {
   const askForPlace = (token: string, session: SessionResponse) =>
     session.guild ? partyApi.joinGuild(token, session.guild.id) : partyApi.joinParty(token, session.code ?? '');
 
+  let rejoinTimer: NodeJS.Timeout | undefined;
   const rejoin = async (session: SessionResponse): Promise<void> => {
     const auth = store.login;
     if (!auth) return;
@@ -901,7 +935,15 @@ function start(): void {
 
     if (result.ok) enterParty(result.value);
     else if (result.error === 'signed_out') signOut('account_expired');
-    else loseParty(session);
+    else if (LOST_FOR_GOOD.includes(result.error)) loseParty(session);
+    else {
+      // No connection, or a service having a bad moment, says nothing about the party: tried again a little later.
+      clearTimeout(rejoinTimer);
+      rejoinTimer = setTimeout(() => {
+        if (store.session?.partyId === session.partyId && connection?.current().status !== 'online') void rejoin(session);
+      }, REJOIN_AT_MOST_EVERY_MS);
+      publishState();
+    }
   };
 
   // Moving somewhere else. A server's party is simply left, but a private party keeps its member, who can come back.
@@ -1029,12 +1071,31 @@ function start(): void {
     const online = connection?.current().status === 'online';
     const current = { name: files.map(({ name }) => name).join(' + ') || 'Texte', percent: 0, paused: !online, controller };
     // A text normally leaves at once, so it only shows when it has to wait.
-    if (files.length > 0 || !online) upload = current;
+    if (files.length > 0 || !online) trackUpload(current, true);
     publishState();
+    try {
+      return await sendWith(session, files, { savedId, ...timing }, current);
+    } catch (error) {
+      console.error('Sending failed:', (error as Error).message);
+      return { ok: false, error: 'network' };
+    } finally {
+      // Whatever happened, the next one can leave.
+      settled.add(current);
+      trackUpload(current, false);
+      publishState();
+    }
+  };
 
+  const settled = new WeakSet<Sending>();
+
+  const sendWith = async (session: SessionResponse, files: SavedFile[], { savedId, ...timing }: Timing, current: Sending): Promise<ActionResult> => {
+    const { controller } = current;
+    const sendId = randomUUID();
     const onPaused = (paused: boolean): void => {
+      // A part still trying after the others gave up.
+      if (settled.has(current)) return;
       current.paused = paused;
-      upload ??= current;
+      trackUpload(current, true);
       publishState();
     };
     const created = await retryWhileOffline(
@@ -1048,16 +1109,14 @@ function start(): void {
           to: timing.to ?? [],
           jump: timing.jump ?? false,
           game: timing.game ?? null,
+          sendId,
           files: files.map(({ contentType, size, name }) => ({ contentType, size, name: name.slice(0, MAX_FILE_NAME_LENGTH) })),
         }),
       controller.signal,
       onPaused,
     );
-    if (!created.ok || files.length === 0) {
-      if (upload === current) upload = null;
-      publishState();
-      return created.ok ? { ok: true } : created;
-    }
+    if (!created.ok) return created;
+    if (files.length === 0) return { ok: true };
 
     const { mediaId, fileIds } = created.value;
     current.paused = false;
@@ -1083,16 +1142,13 @@ function start(): void {
       if (!result.ok) break;
       sentBytes += file.size;
     }
-    upload = null;
 
     if (!result.ok) {
       cache.forget(mediaId);
       void partyApi.cancelMedia(session, mediaId);
-      publishState();
       return result;
     }
     if (!timing.game) library.countSent(files.map(({ path }) => path), savedId);
-    publishState();
     return { ok: true };
   };
 
@@ -1304,11 +1360,12 @@ function start(): void {
       return { ok: false, error: 'invalid_request' };
     }
     const files = chosen.filter((file) => file !== null);
+    const before = { ...draft };
 
     const result = await sendFiles(session, files, input.data);
     if (result.ok && files.length > 0) {
-      clearDraft('picture');
-      clearDraft('sound');
+      // What was chosen while it was leaving is for the next one.
+      for (const slot of ['picture', 'sound'] as const) if (draft[slot] === before[slot]) clearDraft(slot);
       publishState();
     }
     return result;
@@ -1473,7 +1530,7 @@ function start(): void {
   // The pictures copied while the app runs, for the « Presse-papier » of the library.
   const clipboardHistory = createClipboardHistory(join(app.getPath('userData'), 'clipboard'), clipboard, () => {
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(IpcChannel.ClipboardChanged);
-  });
+  }, () => gameWatch.isPlaying);
   clipboardHistory.start();
   app.on('before-quit', () => clipboardHistory.stop());
 
@@ -1861,10 +1918,8 @@ function start(): void {
     if (forGame) gameSending += 1;
     const result = await sendFiles(session, recipe.files, { ...timing, game: timing.game ?? undefined, to: forGame ? [] : timing.to, scene: recipe.scene });
     if (forGame) gameSending -= 1;
-    if (result.ok) {
-      for (const id of [...sceneFiles.keys()]) forgetSceneFile(id);
-      publishState();
-    }
+    // The page says which files it is done with: some may already be on the stage of the next one.
+    publishState();
     return result;
   });
 
@@ -2152,7 +2207,9 @@ function start(): void {
     return library.view();
   });
 
-  handle(IpcChannel.CancelUpload, () => upload?.controller.abort());
+  handle(IpcChannel.CancelUpload, () => {
+    for (const { controller } of uploads) controller.abort();
+  });
 
   handle(IpcChannel.SkipMediaForMe, (mediaId: unknown) => {
     if (typeof mediaId === 'string') skipForMe(mediaId);
@@ -2227,7 +2284,7 @@ function start(): void {
   handle(IpcChannel.ReplayFavoriteForMe, async (savedId: unknown): Promise<ActionResult> => {
     const saved = typeof savedId === 'string' ? library.savedById(savedId) : null;
     if (!saved?.kept || !(await library.allThere(saved))) return { ok: false, error: 'not_found' };
-    if (settings.current.clean || connection?.current().queue[0]?.startAt != null) return { ok: true };
+    if (settings.current.clean || queueNow()[0]?.startAt != null) return { ok: true };
 
     stopLocalReplay();
     const key = randomUUID();
@@ -2266,7 +2323,7 @@ function start(): void {
     const item = connection?.current().history.find(({ id }) => id === rawId);
     if (!session || !item) return { ok: false, error: 'not_found' };
     // Nothing for everyone is ever interrupted, and the button says so too.
-    if (settings.current.clean || connection?.current().queue[0]?.startAt != null) return { ok: true };
+    if (settings.current.clean || queueNow()[0]?.startAt != null) return { ok: true };
 
     stopLocalReplay();
     const replay = { key: randomUUID(), historyId: item.id, item, startAt: null as number | null };
@@ -2305,9 +2362,9 @@ function start(): void {
 
   handle(IpcChannel.TestOverlay, showOverlayTest);
 
-  handle(IpcChannel.StartPoll, (question: unknown, options: unknown) => {
+  handle(IpcChannel.StartPoll, (question: unknown, options: unknown): boolean => {
     const request = PollRequestSchema.safeParse({ question, options });
-    if (request.success) connection?.startPoll(request.data.question, request.data.options);
+    return request.success && (connection?.startPoll(request.data.question, request.data.options) ?? false);
   });
 
   handle(IpcChannel.ListApps, () => openApps());
@@ -2321,10 +2378,10 @@ function start(): void {
     if (parsed.success) connection?.startGame(parsed.data);
   });
 
-  handle(IpcChannel.GameSay, (gameId: unknown, text: unknown, entryId: unknown) => {
-    if (typeof gameId !== 'string' || typeof text !== 'string') return;
+  handle(IpcChannel.GameSay, (gameId: unknown, text: unknown, entryId: unknown): boolean => {
+    if (typeof gameId !== 'string' || typeof text !== 'string') return false;
     const cleaned = text.replace(/\s+/g, ' ').trim().slice(0, MAX_GAME_TEXT_LENGTH);
-    if (cleaned) connection?.gameSay(gameId, cleaned, typeof entryId === 'string' ? entryId : undefined);
+    return cleaned !== '' && (connection?.gameSay(gameId, cleaned, typeof entryId === 'string' ? entryId : undefined) ?? false);
   });
 
   handle(IpcChannel.GameFound, (gameId: unknown, finderId: unknown) => {

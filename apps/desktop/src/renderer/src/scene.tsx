@@ -349,16 +349,23 @@ export type Speech = { voice: string | null; rate: number };
 const SPEECH_LATE_MS = 1_000;
 
 const useSpeech = (item: PlaybackView, startAt: number, volume: number, speech: Speech | null) => {
+  const volumeNow = useRef(volume);
+  volumeNow.current = volume;
+  // A voice can't be turned down once it speaks, only stopped.
+  useEffect(() => {
+    if (volume === 0) speechSynthesis.cancel();
+  }, [volume]);
   useEffect(() => {
     const text = item.speak && speech ? spokenText(item.caption) : '';
     const wait = startAt - Date.now();
     if (!text || !speech || wait < -SPEECH_LATE_MS) return;
-    const timer = setTimeout(() => say(text, speech.voice, speech.rate, volume), Math.max(0, wait));
+    const timer = setTimeout(() => volumeNow.current > 0 && say(text, speech.voice, speech.rate, volumeNow.current), Math.max(0, wait));
     return () => {
       clearTimeout(timer);
       speechSynthesis.cancel();
     };
-  }, [item.id, startAt]);
+    // Not on the start time: it moves by a few milliseconds each time the clocks are compared, and would cut the sentence.
+  }, [item.id]);
 };
 
 export const Playing = ({

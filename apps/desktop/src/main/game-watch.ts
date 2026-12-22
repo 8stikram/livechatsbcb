@@ -8,6 +8,10 @@ const NOT_GAMES = new Set(
 
 const CHECK_EVERY_S = 5;
 const MAX_NAME = 40;
+const FIRST_RESTART_MS = 5_000;
+const LONGEST_RESTART_MS = 5 * 60_000;
+// Windows otherwise writes accents its old way, and « Pokémon » comes out broken.
+const UTF8 = 'try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}\n';
 
 // What a person would call the game: the window's title most often says it best ("VALORANT", "Overwatch"),
 // then what the program says it is, and last its file name made readable.
@@ -98,7 +102,7 @@ while ($true) {
 export const openApps = (): Promise<Array<{ name: string; title: string }>> =>
   new Promise((done) => {
     if (process.platform !== 'win32') return done([]);
-    const script = "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }";
+    const script = UTF8 + "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + [char]9 + $_.MainWindowTitle }";
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let out = '';
     child.stdout?.setEncoding('utf8');
@@ -117,6 +121,9 @@ export const openApps = (): Promise<Array<{ name: string; title: string }>> =>
 
 export class GameWatch {
   private child: ChildProcess | null = null;
+  private wanted = false;
+  private restartIn = FIRST_RESTART_MS;
+  private restartTimer: NodeJS.Timeout | null = null;
   private playing = false;
   private front: string | null = null;
   private name: string | null = null;
@@ -140,7 +147,8 @@ export class GameWatch {
   // Only Windows can be asked this way. Elsewhere nobody is ever seen in game.
   start(): void {
     if (process.platform !== 'win32' || this.child) return;
-    const encoded = Buffer.from(SCRIPT, 'utf16le').toString('base64');
+    this.wanted = true;
+    const encoded = Buffer.from(UTF8 + SCRIPT, 'utf16le').toString('base64');
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -152,6 +160,7 @@ export class GameWatch {
       pending += chunk;
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() ?? '';
+      if (lines.length > 0) this.restartIn = FIRST_RESTART_MS;
       const last = lines.at(-1)?.trim();
       if (last === undefined) return;
       const [name, full, title = '', about = ''] = last.split('\t');
@@ -166,14 +175,22 @@ export class GameWatch {
       }
       this.set(playing, front);
     });
-    child.on('error', () => this.stop());
-    child.on('exit', () => {
-      if (this.child === child) this.child = null;
+    // An antivirus can close the helper: it starts again, less and less often if that keeps happening.
+    const gone = () => {
+      if (this.child !== child) return;
+      this.child = null;
       this.set(false, null);
-    });
+      if (!this.wanted) return;
+      this.restartTimer = setTimeout(() => this.start(), this.restartIn);
+      this.restartIn = Math.min(this.restartIn * 2, LONGEST_RESTART_MS);
+    };
+    child.on('error', gone);
+    child.on('exit', gone);
   }
 
   stop(): void {
+    this.wanted = false;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
     const child = this.child;
     this.child = null;
     child?.kill();

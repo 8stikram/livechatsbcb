@@ -26,10 +26,10 @@ import type { MelodyResult, MelodyState } from '../src/melody';
 import { nextParisTick } from '../src/melody-time';
 import { SPICY_PAIRS } from '../src/games';
 import { seal, sealingKey, unseal } from '../src/tokens';
-import { FakeDiscord } from './fake-discord';
+import { FakeDiscord, PORT_SHIFT } from './fake-discord';
 
-const BASE = 'http://127.0.0.1:8799';
-const QUICK_BASE = 'http://127.0.0.1:8798';
+const BASE = `http://127.0.0.1:${8799 - PORT_SHIFT}`;
+const QUICK_BASE = `http://127.0.0.1:${8798 - PORT_SHIFT}`;
 
 const discord = new FakeDiscord();
 beforeAll(() => discord.start());
@@ -598,6 +598,27 @@ describe('party games', () => {
     a.close();
   });
 
+  it('ends Undercover at once when the undercover leaves, without giving them points', async () => {
+    const { sessions, sockets } = await quickParty(['Nono', 'Lulu', 'Momo']);
+    await startGame(sockets, 'undercover');
+    const views = await Promise.all(sockets.map((socket) => socket.gameWhere((game) => game.phase === 'write', 'write')));
+    const words = views.map(({ myWord }) => myWord!);
+    const spy = words.findIndex((word) => words.filter((other) => other === word).length === 1);
+    sockets[spy]!.send(JSON.stringify({ t: 'game-leave', gameId: views[0]!.id }));
+    const reveal = await sockets[(spy + 1) % 3]!.gameWhere((game) => game.phase === 'reveal', 'reveal', 5_000);
+    expect(reveal.answer).toBe(sessions[spy]!.memberId);
+    expect(reveal.scores).not.toHaveProperty(sessions[spy]!.memberId);
+    for (const socket of sockets) socket.close();
+  });
+
+  it('stops Devine Vite by itself when nobody finds anything any more', async () => {
+    const { sockets } = await quickParty(['Nono', 'Lulu', 'Momo']);
+    await startGame(sockets, 'guess');
+    const done = await sockets[0]!.gameWhere((game) => game.phase === 'done', 'done', 40_000);
+    expect(done.reason).toBe('stopped');
+    for (const socket of sockets) socket.close();
+  }, 50_000);
+
   it('takes a LiveChat avancé as an answer to the question, and only there', async () => {
     const layer = { file: 0, x: 50, y: 50, width: 40, aspect: 1, rotation: 0, flip: false, grayscale: false, blur: 0, spinRpm: 0, enter: 'pop', exit: 'fade' };
     const answer = (session: SessionResponse, gameId: string) =>
@@ -887,6 +908,21 @@ describe('party service', () => {
     await guestSocket.queueWhere((queue) => queue.length === 0, 'empty queue');
     hostSocket.close();
     guestSocket.close();
+  });
+
+  it('plays a text once when its answer got lost and it is sent again', async () => {
+    const { sessions, sockets } = await quickParty(['Nono']);
+    const session = sessions[0]!;
+    const send = (caption: string) =>
+      post(`/v1/parties/${session.partyId}/media`, { caption, clipStartMs: 0, durationMs: 5_000, files: [], sendId }, authorized(session), QUICK_BASE);
+    let sendId = crypto.randomUUID();
+    expect((await send('Une seule fois')).status).toBe(201);
+    expect((await send('Une seule fois')).status).toBe(201);
+    sendId = crypto.randomUUID();
+    expect((await send('Suivant')).status).toBe(201);
+    const queue = await sockets[0]!.queueWhere((items) => items.some(({ caption }) => caption === 'Suivant'), 'the next one');
+    expect(queue.map(({ caption }) => caption)).toEqual(['Une seule fois', 'Suivant']);
+    for (const socket of sockets) socket.close();
   });
 
   it('never interrupts: the second item waits, and skipping moves on', async () => {
@@ -1280,13 +1316,23 @@ describe('party service', () => {
   });
 
   it('refuses uploads past the storage cap, and frees the space when one is cancelled', async () => {
-    const host = await createParty();
-    const opened: string[] = [];
+    const opened: Array<{ session: SessionResponse; mediaId: string }> = [];
     let refused: Response | null = null;
 
+    // Three each: nobody can have more than that on its way at once.
+    const host = await createParty();
+    const senders: SessionResponse[] = [host];
     for (let attempt = 0; attempt < 20 && !refused; attempt++) {
-      const response = await openUpload(host, MAX_MEDIA_BYTES, 'video/mp4', BASE, `clip-${attempt}.mp4`);
-      if (response.status === 201) opened.push(((await response.json()) as { mediaId: string }).mediaId);
+      if (attempt > 0 && attempt % 3 === 0) {
+        if (attempt === 3) {
+          const fourth = await openUpload(host, MAX_MEDIA_BYTES);
+          expect(await fourth.json()).toEqual({ error: 'queue_full' });
+        }
+        senders.push(await createParty());
+      }
+      const session = senders.at(-1)!;
+      const response = await openUpload(session, MAX_MEDIA_BYTES, 'video/mp4', BASE, `clip-${attempt}.mp4`);
+      if (response.status === 201) opened.push({ session, mediaId: ((await response.json()) as { mediaId: string }).mediaId });
       else refused = response;
     }
 
@@ -1299,10 +1345,10 @@ describe('party service', () => {
     // Text doesn't use storage, so it still works.
     await sendText(host, 'toujours possible');
 
-    for (const mediaId of opened) {
-      const response = await fetch(`${BASE}/v1/parties/${host.partyId}/media/${mediaId}`, {
+    for (const { session, mediaId } of opened) {
+      const response = await fetch(`${BASE}/v1/parties/${session.partyId}/media/${mediaId}`, {
         method: 'DELETE',
-        headers: authorized(host),
+        headers: authorized(session),
       });
       expect(response.status).toBe(204);
     }

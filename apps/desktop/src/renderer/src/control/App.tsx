@@ -7,6 +7,8 @@ import { useAppState } from '../use-app-state';
 import { GuildPicker } from './GuildPicker';
 import { Header, type View } from './Header';
 import { HistoryScreen } from './HistoryScreen';
+import { isCalm } from './glide';
+import { Banner } from './leave';
 import { LibraryScreen, type Category } from './LibraryScreen';
 import { bannedUntilOf, incomingErrorMessage, mediaErrorMessage, minutesLeft } from './messages';
 import { playLengthMs } from './play-length';
@@ -101,7 +103,21 @@ export const App = () => {
       }),
     [],
   );
-  const [picking, setPicking] = useState(false);
+  const [picking, setShownPicking] = useState(false);
+  const shownPicking = useRef(false);
+  shownPicking.current = picking;
+  const setPicking = (next: boolean) => {
+    if (next === shownPicking.current) return;
+    if (isCalm() || !document.startViewTransition) {
+      setShownPicking(next);
+      return;
+    }
+    try {
+      document.startViewTransition({ update: () => flushSync(() => setShownPicking(next)), types: [next ? 'forward' : 'back'] });
+    } catch {
+      setShownPicking(next);
+    }
+  };
   const [libraryCategory, setLibraryCategory] = useState<Category>('image');
   const partyId = state?.party?.partyId;
   // Where an update found this window, for when the party comes back.
@@ -171,7 +187,9 @@ export const App = () => {
 
   // An answer to the question game, made in LiveChat avancé with the question as its text.
   const [gameAnswer, setGameAnswer] = useState<{ gameId: string; prompt: string } | null>(null);
+  const [tooLate, setTooLate] = useState(false);
   const answerGame = async (game: GameView) => {
+    setTooLate(false);
     setGameAnswer({ gameId: game.id, prompt: game.prompt });
     files.setCaption(game.prompt.slice(0, MAX_CAPTION_LENGTH));
     setPicking(false);
@@ -183,7 +201,9 @@ export const App = () => {
   };
   const answering = state?.game?.id === gameAnswer?.gameId && state?.game?.phase === 'collect';
   useEffect(() => {
-    if (gameAnswer && !answering) setGameAnswer(null);
+    if (!gameAnswer || answering) return;
+    setGameAnswer(null);
+    setTooLate(true);
   }, [gameAnswer, answering]);
 
   useEffect(() => {
@@ -250,6 +270,35 @@ export const App = () => {
     );
   };
 
+  // On the games tab, while a game waits for pictures, what is dropped or pasted goes to the game.
+  const gameWants = (): GameView | null => {
+    const game = state?.game ?? null;
+    const me = state?.party?.memberId;
+    if (chosenView !== 'games' || picking || !game || !me || !game.players.includes(me)) return null;
+    const turn = game.phase === 'write' && game.turn === me;
+    const wants = game.kind === 'guess' ? turn && game.round === 3 : game.kind === 'undercover' ? turn : game.phase === 'collect';
+    return wants ? game : null;
+  };
+
+  const giveToGame = (game: GameView, given: File[]) => {
+    const image = given[0];
+    if (!image) return;
+    if (game.kind === 'dub') {
+      setIncomingNote('Pour le Doublage, choisis ta vidéo avec les boutons du jeu.');
+      return;
+    }
+    const paths = given.map((file) => window.liveChat.pathForFile(file)).filter((path) => path !== '');
+    const sent =
+      paths.length > 0
+        ? window.liveChat.sendGamePaste(game.id, paths, null, '', '')
+        : image
+            .arrayBuffer()
+            .then((bytes) => window.liveChat.sendGamePaste(game.id, null, new Uint8Array(bytes), image.type, image.name || 'Image collée.png'));
+    void sent.then((result) => {
+      if (!result.ok && result.error !== 'cancelled') setIncomingNote('Cette image n’a pas pu aller au jeu.');
+    });
+  };
+
   const [dropping, setDropping] = useState(false);
   useEffect(() => {
     document.documentElement.classList.toggle('is-dropping', dropping);
@@ -271,7 +320,11 @@ export const App = () => {
       if (!hasFiles(event)) return;
       event.preventDefault();
       setDropping(false);
-      if (canTakeFiles) takeFiles([...(event.dataTransfer?.files ?? [])]);
+      if (!canTakeFiles) return;
+      const dropped = [...(event.dataTransfer?.files ?? [])];
+      const game = gameWants();
+      if (game) giveToGame(game, dropped);
+      else takeFiles(dropped);
     };
     window.addEventListener('dragenter', onOver);
     window.addEventListener('dragover', onOver);
@@ -295,31 +348,11 @@ export const App = () => {
       const pasted = [...data.files];
       const hasPaths = pasted.some((file) => window.liveChat.pathForFile(file) !== '');
 
-      // On the games tab, while a game waits for pictures, what is pasted goes to the game.
-      const game = state.game;
-      const me = state.party.memberId;
-      const takesPictures =
-        game !== null &&
-        game.players.includes(me) &&
-        (game.kind === 'guess'
-          ? game.phase === 'write' && game.round === 3 && game.turn === me
-          : game.kind === 'undercover'
-            ? game.phase === 'write' && game.turn === me
-            : game.phase === 'collect');
-      if (view === 'games' && game && takesPictures) {
-        const image = pasted[0];
-        if (!image) return;
+      const game = gameWants();
+      if (game) {
+        if (pasted.length === 0) return;
         event.preventDefault();
-        const paths = pasted.map((file) => window.liveChat.pathForFile(file)).filter((path) => path !== '');
-        const sent =
-          paths.length > 0
-            ? window.liveChat.sendGamePaste(game.id, paths, null, '', '')
-            : image
-                .arrayBuffer()
-                .then((bytes) => window.liveChat.sendGamePaste(game.id, null, new Uint8Array(bytes), image.type, image.name || 'Image collée.png'));
-        void sent.then((result) => {
-          if (!result.ok && result.error !== 'cancelled') setIncomingNote('Cette image n’a pas pu aller au jeu.');
-        });
+        giveToGame(game, pasted);
         return;
       }
 
@@ -446,45 +479,45 @@ export const App = () => {
 
         <UpdateBanner update={state.update} restartIn={restartIn} failed={state.updateFailed} />
         {incomingBusy && (
-          <p className="banner" role="status" data-testid="incoming-busy">
+          <Banner testId="incoming-busy">
             Récupération du média…
-          </p>
+          </Banner>
         )}
         {incomingNote && (
-          <p className="banner is-error" role="alert" data-testid="incoming-note">
+          <Banner className="is-error" alert testId="incoming-note">
             {incomingNote}
-          </p>
+          </Banner>
         )}
         {state.skippedBy && (
-          <p className="banner" role="status" data-testid="skipped-by">
+          <Banner testId="skipped-by">
             Passé par {state.skippedBy}
-          </p>
+          </Banner>
         )}
         {state.settings.clean && (
-          <div className="banner is-clean" role="status" data-testid="clean-banner">
+          <Banner className="is-clean" testId="clean-banner">
             <span>
-              Mode clean actif : rien ne s’affiche ni ne s’entend chez toi. <span className="mono">{keyLabel(state.settings.cleanKey)}</span> pour revenir.
+              Arrêté : rien ne s’affiche ni ne s’entend chez toi. <span className="mono">{keyLabel(state.settings.cleanKey)}</span> pour revenir.
             </span>
             <button type="button" className="pill primary small" onClick={() => void window.liveChat.setClean(false)}>
-              Désactiver
+              Reprendre
             </button>
-          </div>
+          </Banner>
         )}
         {state.settings.cleanKey !== null && state.unavailableKeys.includes(state.settings.cleanKey) && (
-          <p className="banner is-error" role="status" data-testid="clean-key-taken">
+          <Banner className="is-error" testId="clean-key-taken">
             {/* One piece of text: the banner spreads its parts apart. */}
             <span>
               Une autre app utilise déjà <span className="mono">{keyLabel(state.settings.cleanKey)}</span>. Choisis une autre touche pour Arrêter dans Réglages, Raccourcis.
             </span>
-          </p>
+          </Banner>
         )}
         {ownBan !== null && ownBan > Date.now() && (
-          <p className="banner is-error" role="status" data-testid="own-ban">
+          <Banner className="is-error" testId="own-ban">
             Tu as spammé : plus aucun envoi pendant encore {minutesLeft(ownBan)} min.
-          </p>
+          </Banner>
         )}
         {state.whatsNew && view !== 'notes' && (
-          <div className="banner" role="status" data-testid="whats-new">
+          <Banner testId="whats-new">
             <span>Mise à jour installée : version {state.version}</span>
             <span className="history-actions">
               <button
@@ -502,17 +535,17 @@ export const App = () => {
                 Fermer
               </button>
             </span>
-          </div>
+          </Banner>
         )}
         {shownNotice && (
-          <p className="banner" role="status" data-testid="notice">
+          <Banner testId="notice">
             {shownNotice}
-          </p>
+          </Banner>
         )}
         {joinError && (
-          <p className="banner is-error" role="alert" data-testid="join-error">
+          <Banner className="is-error" alert testId="join-error">
             {errorMessage(joinError)}
-          </p>
+          </Banner>
         )}
 
         {showPicker && (
@@ -557,8 +590,11 @@ export const App = () => {
                   whisperTo={whisperTo}
                   onWhisperTo={setWhisperTo}
                   gameAnswer={answering ? gameAnswer : null}
+                  tooLate={tooLate}
+                  onTooLate={() => setTooLate(false)}
                   onGameAnswer={(sent) => {
                     setGameAnswer(null);
+                    setTooLate(false);
                     if (sent) setChosenView('games');
                   }}
                 />

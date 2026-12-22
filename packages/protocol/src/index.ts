@@ -329,6 +329,8 @@ export const MediaDraftSchema = z
     jump: z.boolean().default(false),
     // Sent for a party game: it goes to the game, never in the queue.
     game: z.string().min(1).max(64).nullable().default(null),
+    // The same each time one send is tried again, so that a lost answer doesn't play it twice.
+    sendId: z.uuid().optional(),
     files: z
       .array(
         z.object({

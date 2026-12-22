@@ -94,6 +94,18 @@ export const useDraft = () => {
       change(nextPicture, nextSound);
     },
     reset,
+    // Only what was sent goes: what was chosen meanwhile is for the next one.
+    clearSent: () => {
+      setLinkState((now) => (now === link ? null : now));
+      setPicture((now) => (now === picture ? null : now));
+      setSound((now) => (now === sound ? null : now));
+      setClip((now) => (now === clip ? null : now));
+      setLinkVolume(100);
+      setUnreadable(false);
+      setVideoMuted(false);
+      setSoundMuted(false);
+      setSpeak(false);
+    },
     load: (loaded: LoadedDraft) => {
       setLinkState(null);
       setPicture(loaded.picture);

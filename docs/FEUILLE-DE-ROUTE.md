@@ -128,6 +128,7 @@ Pas fait : le vrai test à deux PC, tu as choisi de t'en passer pour l'instant.
 - 0.24.0 publiée le 11 novembre 2026 : texte déplaçable dans LiveChat avancé, onglet Presse-papier dans la bibliothèque, nouvelles règles des jeux et bots, nouveau jeu Devine Vite (serveur redéployé avec), présentateurs animés et décors des 5 jeux (le présentateur en grand dans le jeu, têtes sur les cartes et l'invitation, réglage « Effets dans les jeux »), bouton ↻ dans la bibliothèque
 - 0.25.2 publiée le 23 novembre 2026 : Question débile (réponses une par une sur l'écran, vote réparé), Qui l'a envoyé (compteur de prêts), Undercover refait (mots secrets, une image par tour sur 3 tours, sous chaque pseudo, en grand, mots trash), rappel « C'est ton tour ! » (serveur redéployé avec)
 - 0.26.0 publiée le 18 décembre 2026 : nouveau jeu Doublage (vidéo de 15 s doublée au micro par tous en même temps, barre de parole, décompte, une reprise, persos à créer qui parlent avec ta voix, vote par vidéo, nombre de manches au choix), présenté par Coco le perroquet (serveur redéployé avec)
+- 0.27.0 prête, pas encore publiée : grand audit (connexion, envois, jeux, praticité, animations) et protections du quota gratuit côté serveur (à redéployer avant l'app)
 - Bug : l'overlay par-dessus Fortnite d'un pote, qui se ferme / crash
 
 ### Publiée : 0.21.0 (motion design)

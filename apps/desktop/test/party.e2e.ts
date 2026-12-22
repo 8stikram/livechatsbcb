@@ -1196,7 +1196,7 @@ describe.skipIf(online)('party flow in the real app', () => {
     await guest.control.getByRole('button', { name: 'Passer pour tous' }).first().click();
     await overlayState(guest, 'idle');
 
-    await host.control.getByTestId('clean-banner').getByRole('button', { name: 'Désactiver' }).click();
+    await host.control.getByTestId('clean-banner').getByRole('button', { name: 'Reprendre' }).click();
     await host.control.getByTestId('clean-banner').waitFor({ state: 'detached' });
 
     await openTab(host, 'LiveChat');
@@ -2274,10 +2274,10 @@ describe.skipIf(online)('party flow in the real app', () => {
     // Reactions float on everyone's game.
     await guest.control.getByRole('button', { name: '😂' }).click();
     await host.control.locator('.reaction-float').filter({ hasText: '😂' }).first().waitFor();
+    // One by one, who wrote each joke. Before the pictures, which take most of the time there is.
+    await expect.poll(() => host.control.locator('.game-entry-foot').count(), { timeout: 5_000 }).toBe(2);
     await picture(host.control, 'game-reveal.png');
     await widePictures(host, 'game-reveal');
-    // One by one, who wrote each joke.
-    await expect.poll(() => host.control.locator('.game-entry-foot').count()).toBe(2);
 
     await host.control.getByRole('button', { name: 'Arrêter la partie' }).click();
     await host.control.getByRole('button', { name: 'Arrêter pour tous ?' }).click();
@@ -2411,7 +2411,8 @@ describe.skipIf(online)('party flow in the real app', () => {
         await picture(host.control, 'world-insp-game.png');
         await host.control.locator('.under-post').first().click();
         await host.control.getByTestId('under-zoom').waitFor();
-        await host.control.screenshot({ path: join(artifacts, 'world-insp-zoom.png') });
+        await host.control.getByTestId('under-zoom').locator('img, video').first().waitFor();
+        await picture(host.control, 'world-insp-zoom.png');
         await host.control.getByTestId('under-zoom').click();
         pictured = true;
       }
@@ -2555,7 +2556,8 @@ describe.skipIf(online)('party flow in the real app', () => {
 
     // A star keeps it through « Vider ».
     await items.first().getByTestId('clipboard-star').getByRole('button').click();
-    await control.getByTestId('clipboard-clear').click();
+    await control.getByTestId('clipboard-clear').getByRole('button').click();
+    await control.getByTestId('clipboard-clear').getByRole('button', { name: 'Tout effacer ?' }).click();
     await expect.poll(() => items.count()).toBe(1);
 
     // In pause, nothing new comes in.

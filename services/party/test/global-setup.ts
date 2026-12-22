@@ -1,15 +1,16 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { FAKE_DISCORD } from './fake-discord';
+import { promisify } from 'node:util';
+import { FAKE_DISCORD, PORT_SHIFT } from './fake-discord';
 
-const TEST_PORT = 8799;
+const TEST_PORT = 8799 - PORT_SHIFT;
 // A second copy where everything happens within seconds, so that what normally takes a day can be tested.
-const SHORT_RETENTION_PORT = 8798;
+const SHORT_RETENTION_PORT = 8798 - PORT_SHIFT;
 
 // Runs the real Worker in the local Cloudflare runtime, with fresh state in a throwaway folder.
 export default async function setup() {
-  const stateDir = resolve('.wrangler', `test-state-${Date.now()}`);
+  const stateDir = resolve('.wrangler', `test-state-${Date.now()}-${PORT_SHIFT}`);
   const wrangler = resolve('..', '..', 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 
   mkdirSync(stateDir, { recursive: true });
@@ -20,16 +21,6 @@ export default async function setup() {
     'LiveChatSBCB-Mac-9.9.9.dmg': 'fake disk image',
     'private.txt': 'must not be served',
   };
-  for (const [key, content] of Object.entries(seeds)) {
-    const seedFile = join(stateDir, `seed-${key}`);
-    writeFileSync(seedFile, content);
-    spawnSync(
-      process.execPath,
-      [wrangler, 'r2', 'object', 'put', `livechatsbcb-updates/${key}`, '--file', seedFile, '--local', '--persist-to', stateDir],
-      { stdio: 'ignore', env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } },
-    );
-  }
-
   const start = async (port: number, inspectorPort: number, persistTo: string, extraArgs: string[] = []) => {
     const child = spawn(
       process.execPath,
@@ -78,10 +69,23 @@ export default async function setup() {
     '--var',
     `DISCORD_CLIENT_SECRET:${FAKE_DISCORD.clientSecret}`,
   ];
-  const children = [
-    await start(TEST_PORT, 9239, stateDir, discord),
+  const fill = async () => {
+    for (const [key, content] of Object.entries(seeds)) {
+      const seedFile = join(stateDir, `seed-${key}`);
+      writeFileSync(seedFile, content);
+      await promisify(execFile)(
+        process.execPath,
+        [wrangler, 'r2', 'object', 'put', `livechatsbcb-updates/${key}`, '--file', seedFile, '--local', '--persist-to', stateDir],
+        { env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } },
+      );
+    }
+  };
+
+  // The second copy has a folder of its own, so it starts while the first one is filled.
+  const children = await Promise.all([
+    fill().then(() => start(TEST_PORT, 9239 - PORT_SHIFT, stateDir, discord)),
     // Also notices within a second what Discord says, instead of within 5 minutes.
-    await start(SHORT_RETENTION_PORT, 9238, `${stateDir}-short`, [
+    start(SHORT_RETENTION_PORT, 9238 - PORT_SHIFT, `${stateDir}-short`, [
       ...discord,
       '--var',
       'MEDIA_RETENTION_MS:1500',
@@ -95,7 +99,7 @@ export default async function setup() {
       '--var',
       'MELODY_TICK_MS:1500',
     ]),
-  ];
+  ]);
 
   return () => {
     for (const child of children) {

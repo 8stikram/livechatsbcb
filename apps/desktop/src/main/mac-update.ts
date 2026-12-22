@@ -41,7 +41,17 @@ export class MacUpdate {
 
   constructor(private readonly publish: (status: UpdateStatus) => void) {}
 
-  async check(): Promise<void> {
+  private checking: Promise<void> | null = null;
+
+  // One at a time: two of them would write the same file.
+  check(): Promise<void> {
+    this.checking ??= this.look().finally(() => {
+      this.checking = null;
+    });
+    return this.checking;
+  }
+
+  private async look(): Promise<void> {
     const answer = await fetch(`${this.feed}/latest-mac.yml`, { cache: 'no-store' });
     if (!answer.ok) throw new Error(`The manifest answered ${answer.status}`);
     const release = readMacManifest(await answer.text());

@@ -3,6 +3,7 @@ import {
   ClientMessageSchema,
   CloseCode,
   MAX_HISTORY_LENGTH,
+  MAX_MEDIA_BYTES,
   MAX_ONLINE_MEMBERS,
   MAX_QUEUE_LENGTH,
   MAX_REGISTERED_MEMBERS,
@@ -39,6 +40,19 @@ import {
 import { randomToken, sha256 } from './tokens';
 import * as games from './games';
 
+// Each message can write to the storage, which has a daily limit for the whole app: one broken app must not use it all.
+const MESSAGE_BURST = 60;
+const MESSAGES_PER_S = 1;
+// Clock checks and reactions store nothing.
+const LIGHT_MESSAGE_COST = 0.2;
+// Coming in, changing the code: a person does this a few times, a loop does it all day.
+const ENTRY_LIMIT = 20;
+const ENTRY_WINDOW_MS = 60_000;
+// What one member can have on its way at once.
+const MAX_PENDING_BYTES = 3 * MAX_MEDIA_BYTES;
+const PENDING_FOR_MS = 2 * 60 * 60_000;
+const REMEMBERED_SENDS = 200;
+
 const REACTION_GAP_MS = 500;
 // A picture of the day is only dealt in a game while its file is sure to stay that long.
 const GAME_FILE_MARGIN_MS = 30 * 60_000;
@@ -63,7 +77,9 @@ type QueueRow = {
 type StoredItem = Omit<QueueItem, 'startAt'>;
 type HistoryRow = { item: string; played_at: number };
 type Refusal<Error extends string> = { ok: false; error: Error };
-type Admission = { ok: true; member: Credentials } | Refusal<'party_full'>;
+type Admission = { ok: true; member: Credentials } | Refusal<'party_full' | 'rate_limited'>;
+// The round it was made for goes along: it may arrive once the game has moved on.
+type PendingDraft = MediaDraft & { round?: number | null; at?: number };
 
 // Long enough for every PC to load a file it already has and be ready at the same moment.
 const START_LEAD_MS = 1_500;
@@ -86,14 +102,21 @@ type Audience = Pick<StoredItem, 'senderId' | 'to'>;
 export const guildPartyId = (guildId: string): string => `g-${guildId}`;
 
 export class Party extends DurableObject<Env> {
+  // Asking for a party that was never opened must leave nothing behind.
+  private exists = false;
+  private readonly allowance = new Map<string, { left: number; at: number }>();
+  private readonly entries = new Map<string, number[]>();
+  private readonly recentSends = new Set<string>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.createTables();
+    if (ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0) this.createTables();
     // Answered by the runtime, so keep-alive pings don't wake a hibernating party.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(WS_PING, WS_PONG));
   }
 
   private createTables(): void {
+    this.exists = true;
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS members (
@@ -155,7 +178,25 @@ export class Party extends DurableObject<Env> {
     }
   }
 
+  private mayEnter(key: string): boolean {
+    const now = Date.now();
+    const recent = (this.entries.get(key) ?? []).filter((at) => now - at < ENTRY_WINDOW_MS);
+    if (recent.length >= ENTRY_LIMIT) return false;
+    this.entries.set(key, [...recent, now]);
+    return true;
+  }
+
+  private mayTalk(memberId: string, cost: number): boolean {
+    const now = Date.now();
+    const known = this.allowance.get(memberId) ?? { left: MESSAGE_BURST, at: now };
+    const left = Math.min(MESSAGE_BURST, known.left + ((now - known.at) / 1_000) * MESSAGES_PER_S);
+    const allowed = left >= cost;
+    this.allowance.set(memberId, { left: allowed ? left - cost : left, at: now });
+    return allowed;
+  }
+
   init(partyId: string, code: string): void {
+    this.createTables();
     this.setMeta('partyId', partyId);
     this.setMeta('code', code);
   }
@@ -165,13 +206,16 @@ export class Party extends DurableObject<Env> {
     const token = randomToken();
     const tokenHash = await sha256(token);
 
+    if (!this.mayEnter(account.id)) return { ok: false, error: 'rate_limited' };
     // No await from here on: someone leaving at this moment could otherwise wipe this between the two steps.
+    if (!this.exists) this.createTables();
     this.setMeta('partyId', partyId);
     this.setMeta('guildId', guildId);
     return this.admit(account, token, tokenHash);
   }
 
   async addMember(account: Account): Promise<Admission> {
+    if (!this.mayEnter(account.id)) return { ok: false, error: 'rate_limited' };
     const token = randomToken();
     return this.admit(account, token, await sha256(token));
   }
@@ -207,6 +251,10 @@ export class Party extends DurableObject<Env> {
     return (await this.memberForToken(token)) ? this.getMeta('code') : null;
   }
 
+  mayRotate(): boolean {
+    return this.mayEnter('code');
+  }
+
   setCode(code: string): void {
     this.setMeta('code', code);
     this.broadcast({ t: 'code', code });
@@ -231,16 +279,25 @@ export class Party extends DurableObject<Env> {
   ): Promise<{ ok: true } | Refusal<'unauthorized' | 'queue_full' | 'banned'>> {
     const member = await this.memberForToken(token);
     if (!member || !(await this.mayStay(member))) return { ok: false, error: 'unauthorized' };
+    // Asked again because the answer got lost: it is already in.
+    const sendKey = draft.sendId ? `${member.id}:${draft.sendId}` : null;
+    if (sendKey && this.recentSends.has(sendKey)) return { ok: true };
+    const sent = (): { ok: true } => {
+      if (sendKey) this.recentSends.add(sendKey);
+      const [oldest] = this.recentSends;
+      if (this.recentSends.size > REMEMBERED_SENDS && oldest) this.recentSends.delete(oldest);
+      return { ok: true };
+    };
     if (draft.game !== null) {
       const game = this.storedGame();
       if (game?.id !== draft.game || !games.acceptsEntry(game, member.id, [], draft.caption, draft.scene)) return { ok: false, error: 'queue_full' };
       this.addGameEntry(member.id, mediaId, draft, []);
-      return { ok: true };
+      return sent();
     }
     if (!this.mayNotSpam(member.id, draft)) return { ok: false, error: 'banned' };
     if (this.queueIsFull()) return { ok: false, error: 'queue_full' };
     this.enqueue(mediaId, member, draft, []);
-    return { ok: true };
+    return sent();
   }
 
   // The file is already there, so this costs no upload: only a new place in the queue, under the name of whoever asked.
@@ -275,27 +332,41 @@ export class Party extends DurableObject<Env> {
   async canUpload(
     token: string,
     draft: MediaDraft,
-  ): Promise<{ ok: true; memberId: string } | Refusal<'unauthorized' | 'queue_full' | 'banned'>> {
+  ): Promise<{ ok: true; memberId: string; round: number | null } | Refusal<'unauthorized' | 'queue_full' | 'banned'>> {
     const member = await this.memberForToken(token);
     if (!member || !(await this.mayStay(member))) return { ok: false, error: 'unauthorized' };
+    this.forgetAbandonedUploads();
+    const [pending] = this.ctx.storage.sql
+      .exec<{ total: number }>('SELECT COALESCE(SUM(size), 0) AS total FROM file_uploads WHERE member_id = ?', member.id)
+      .toArray();
+    if ((pending?.total ?? 0) + draft.files.reduce((total, { size }) => total + size, 0) > MAX_PENDING_BYTES) return { ok: false, error: 'queue_full' };
     // What a game no longer waits for isn't worth storing.
     if (draft.game !== null) {
       const game = this.storedGame();
       return game?.id === draft.game && games.acceptsEntry(game, member.id, draft.files, draft.caption, draft.scene)
-        ? { ok: true, memberId: member.id }
+        ? { ok: true, memberId: member.id, round: game.round }
         : { ok: false, error: 'queue_full' };
     }
     if (!this.mayNotSpam(member.id, draft)) return { ok: false, error: 'banned' };
     if (this.queueIsFull()) return { ok: false, error: 'queue_full' };
-    return { ok: true, memberId: member.id };
+    return { ok: true, memberId: member.id, round: null };
   }
 
-  registerUpload(mediaId: string, memberId: string, draft: MediaDraft, uploads: PendingUpload[]): void {
+  // The storage gives up on an upload after two hours, without telling the party.
+  private forgetAbandonedUploads(): void {
+    for (const { media_id: mediaId, draft } of this.ctx.storage.sql.exec<PendingRow>('SELECT * FROM pending_media').toArray()) {
+      if (Date.now() - ((JSON.parse(draft) as PendingDraft).at ?? 0) < PENDING_FOR_MS) continue;
+      this.ctx.storage.sql.exec('DELETE FROM file_uploads WHERE media_id = ?', mediaId);
+      this.ctx.storage.sql.exec('DELETE FROM pending_media WHERE media_id = ?', mediaId);
+    }
+  }
+
+  registerUpload(mediaId: string, memberId: string, draft: MediaDraft, uploads: PendingUpload[], round: number | null): void {
     this.ctx.storage.sql.exec(
       'INSERT INTO pending_media (media_id, member_id, draft, file_ids) VALUES (?, ?, ?, ?)',
       mediaId,
       memberId,
-      JSON.stringify(draft),
+      JSON.stringify({ ...draft, round, at: Date.now() } satisfies PendingDraft),
       JSON.stringify(uploads.map(({ fileId }) => fileId)),
     );
     for (const { fileId, uploadId, size, attempts } of uploads) {
@@ -340,7 +411,7 @@ export class Party extends DurableObject<Env> {
     return { ok: true, uploadId: upload.row.upload_id, size: upload.row.size };
   }
 
-  // Given any file of a media, gives up on the whole media and says which files were still on their way.
+  // Given any file of a media, gives up on the whole media and says which files were for it, arrived or not.
   async cancelUpload(token: string, fileId: string): Promise<string[]> {
     const upload = await this.uploadOf(token, fileId);
     const mediaId = upload.ok ? upload.row.media_id : fileId;
@@ -352,35 +423,38 @@ export class Party extends DurableObject<Env> {
       .toArray();
     if (!pending) return [];
 
-    const open = this.ctx.storage.sql
-      .exec<UploadRow>('SELECT * FROM file_uploads WHERE media_id = ?', mediaId)
-      .toArray()
-      .map(({ file_id: id }) => id);
     this.ctx.storage.sql.exec('DELETE FROM file_uploads WHERE media_id = ?', mediaId);
     this.ctx.storage.sql.exec('DELETE FROM pending_media WHERE media_id = ?', mediaId);
-    return open;
+    return JSON.parse(pending.file_ids) as string[];
   }
 
-  // The media goes in the queue with its last file, and not before.
-  finishUpload(fileId: string): void {
+  // The media goes in the queue with its last file, and not before. Answers with the files nobody will use.
+  finishUpload(fileId: string): string[] {
     const [row] = this.ctx.storage.sql.exec<UploadRow>('SELECT * FROM file_uploads WHERE file_id = ?', fileId).toArray();
-    if (!row) return;
+    if (!row) return [];
     this.ctx.storage.sql.exec('DELETE FROM file_uploads WHERE file_id = ?', fileId);
 
     const mediaId = row.media_id;
     const [left] = this.ctx.storage.sql.exec('SELECT 1 FROM file_uploads WHERE media_id = ? LIMIT 1', mediaId).toArray();
-    if (left) return;
+    if (left) return [];
 
     const [pending] = this.ctx.storage.sql.exec<PendingRow>('SELECT * FROM pending_media WHERE media_id = ?', mediaId).toArray();
     this.ctx.storage.sql.exec('DELETE FROM pending_media WHERE media_id = ?', mediaId);
     const [member] = this.ctx.storage.sql
       .exec<MemberRow>('SELECT id, name, avatar_url FROM members WHERE id = ?', row.member_id)
       .toArray();
-    if (pending && member && (JSON.parse(pending.draft) as MediaDraft).game) {
-      this.addGameEntry(member.id, mediaId, JSON.parse(pending.draft) as MediaDraft, JSON.parse(pending.file_ids) as string[]);
-    } else if (pending && member) {
-      this.enqueue(mediaId, member, JSON.parse(pending.draft) as MediaDraft, JSON.parse(pending.file_ids) as string[]);
+    if (!pending || !member) return [];
+    const draft = JSON.parse(pending.draft) as PendingDraft;
+    const fileIds = JSON.parse(pending.file_ids) as string[];
+    if (!draft.game) {
+      this.enqueue(mediaId, member, draft, fileIds);
+      return [];
     }
+    // An answer or a dub made for the last round must not count for this one.
+    const game = this.storedGame();
+    if (game && (game.kind === 'dub' || game.kind === 'question') && draft.round != null && draft.round !== game.round) return fileIds;
+    this.addGameEntry(member.id, mediaId, draft, fileIds);
+    return [];
   }
 
   override async alarm(): Promise<void> {
@@ -463,6 +537,8 @@ export class Party extends DurableObject<Env> {
     }
     const message = ClientMessageSchema.safeParse(parsed);
     if (!message.success) return;
+    const light = message.data.t === 'time' || message.data.t === 'game-react';
+    if (!this.mayTalk(memberId, light ? LIGHT_MESSAGE_COST : 1)) return;
 
     switch (message.data.t) {
       case 'time':
@@ -809,7 +885,9 @@ export class Party extends DurableObject<Env> {
   private markReady(memberId: string, mediaId: string): void {
     const [row] = this.ctx.storage.sql.exec<QueueRow>('SELECT * FROM queue WHERE id = ?', mediaId).toArray();
     if (!row) return;
-    const ready = new Set(JSON.parse(row.ready) as string[]).add(memberId);
+    const ready = new Set(JSON.parse(row.ready) as string[]);
+    if (ready.has(memberId)) return;
+    ready.add(memberId);
     this.ctx.storage.sql.exec('UPDATE queue SET ready = ? WHERE id = ?', JSON.stringify([...ready]), mediaId);
     if (this.advanceQueue()) this.broadcastQueue();
   }
@@ -817,7 +895,9 @@ export class Party extends DurableObject<Env> {
   private markCut(memberId: string, mediaId: string): void {
     const [row] = this.ctx.storage.sql.exec<QueueRow>('SELECT * FROM queue WHERE id = ?', mediaId).toArray();
     if (!row) return;
-    const cut = new Set(JSON.parse(row.cut) as string[]).add(memberId);
+    const cut = new Set(JSON.parse(row.cut) as string[]);
+    if (cut.has(memberId)) return;
+    cut.add(memberId);
     this.ctx.storage.sql.exec('UPDATE queue SET cut = ? WHERE id = ?', JSON.stringify([...cut]), mediaId);
     if (this.advanceQueue()) this.broadcastQueue();
   }
@@ -852,7 +932,8 @@ export class Party extends DurableObject<Env> {
         // Nobody is watching any more: there is no point keeping the next one waiting.
         const cut = new Set(JSON.parse(head.cut) as string[]);
         const online = audience;
-        const nobodyWatching = online.length > 0 && online.every((id) => cut.has(id));
+        // A whisper whose people all left would keep the others waiting for something they can't even see.
+        const nobodyWatching = (online.length > 0 || headItem.to.length > 0) && online.every((id) => cut.has(id));
         if (now < head.start_at + durationMs && !nobodyWatching) {
           this.wakeAt(head.start_at + durationMs, leaving);
           return changed;
@@ -1025,7 +1106,7 @@ export class Party extends DurableObject<Env> {
 
   private vote(memberId: string, pollId: string, choice: number): void {
     const poll = this.storedPoll();
-    if (!poll || poll.done || poll.id !== pollId || choice >= poll.options.length || Date.now() >= poll.endsAt) return;
+    if (!poll || poll.done || poll.id !== pollId || choice >= poll.options.length || Date.now() >= poll.endsAt || poll.votes[memberId] === choice) return;
     poll.votes[memberId] = choice;
     this.setMeta('poll', JSON.stringify(poll));
     this.broadcastPoll();
@@ -1068,6 +1149,8 @@ export class Party extends DurableObject<Env> {
       looks: {},
       showing: null,
       chosenRounds: 0,
+      idleTurns: 0,
+      foundAt: 0,
       ...(JSON.parse(raw) as object),
     } as unknown as games.StoredGame;
   }
@@ -1174,7 +1257,7 @@ export class Party extends DurableObject<Env> {
 
   private leaveGame(gameId: string, memberId: string): void {
     const game = this.storedGame();
-    if (game?.id !== gameId) return;
+    if (game?.id !== gameId || (!game.players.includes(memberId) && !game.waiting.includes(memberId))) return;
     if (!games.leave(game, memberId, Date.now(), this.gameScale())) return this.closeGame();
     this.saveGame(game);
   }
@@ -1227,7 +1310,7 @@ export class Party extends DurableObject<Env> {
   }
 
   private async memberForToken(token: string): Promise<MemberRow | undefined> {
-    if (!token) return undefined;
+    if (!token || !this.exists) return undefined;
     const tokenHash = await sha256(token);
     const [row] = this.ctx.storage.sql
       .exec<MemberRow>('SELECT id, name, avatar_url FROM members WHERE token_hash = ?', tokenHash)

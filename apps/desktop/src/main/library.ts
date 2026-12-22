@@ -104,6 +104,8 @@ export class Library {
 
   // What Windows was still holding when a favourite was removed, or a star the app was closed in the middle of.
   private async sweepKeptFiles(): Promise<void> {
+    // A list that could not be read once says nothing about which copies are still wanted.
+    if (existsSync(`${this.storePath}.bad`)) return;
     const folders = await readdir(this.keptFiles).catch(() => []);
     for (const folder of folders) {
       if (!this.savedById(folder)?.kept) await rm(join(this.keptFiles, folder), { recursive: true, force: true }).catch(() => {});
@@ -113,7 +115,15 @@ export class Library {
   private load(): Stored {
     try {
       return StoredSchema.parse(JSON.parse(readFileSync(this.storePath, 'utf8')));
-    } catch {
+    } catch (error) {
+      // Kept aside rather than written over: what is in it can still be saved by hand.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        try {
+          renameSync(this.storePath, `${this.storePath}.bad`);
+        } catch {
+          // Held by something else: nothing more to do here.
+        }
+      }
       return { folders: [], favorites: [], saved: [], shortcuts: {}, wheel: [], tags: {}, sent: {} };
     }
   }

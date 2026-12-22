@@ -641,12 +641,12 @@ export type LiveChatApi = {
   markNotesSeen(): Promise<void>;
   stashView(view: string): Promise<void>;
   stashDraft(advanced: boolean, input: unknown): Promise<void>;
-  startPoll(question: string, options: string[]): Promise<void>;
+  startPoll(question: string, options: string[]): Promise<boolean>;
   listApps(): Promise<Array<{ name: string; title: string }>>;
   votePoll(pollId: string, choice: number): Promise<void>;
   startGame(kind: GameKind): Promise<void>;
   // On the jokes, which picture it is written on.
-  gameSay(gameId: string, text: string, entryId?: string): Promise<void>;
+  gameSay(gameId: string, text: string, entryId?: string): Promise<boolean>;
   removeGameBot(gameId: string, botId: string): Promise<void>;
   // Devine Vite: whoever speaks says who found the word.
   gameFound(gameId: string, finderId: string): Promise<void>;

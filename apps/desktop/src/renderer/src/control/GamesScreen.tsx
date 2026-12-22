@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
   GAME_ENTRIES_PER_PLAYER,
   GAME_MIN_ENTRIES,
@@ -21,11 +21,14 @@ import type {
 } from "../../../shared/ipc";
 import { createPortal } from "react-dom";
 import { Avatar } from "../Avatar";
+import { GameSound, useGameSound } from "./game-sound";
+import { Tabs } from "./glide";
 import { useClipboardShelf } from "./ClipboardShelf";
 import { LibraryPicker, type Shelf } from "./LibraryPicker";
 import { layerLook, layerPlace } from "../scene";
 import { ConfirmButton } from "./ConfirmButton";
 import { GameArt } from "./game-art";
+import { useLeave } from "./leave";
 import { errorMessage } from "./messages";
 import { Mascot } from "./mascots/Mascot";
 import { personaOf } from "./mascots/persona";
@@ -95,12 +98,9 @@ const SOFT_VOLUME = 0.3;
 
 // Starts only when pressed, with the sound low and a slider to change it.
 const PressVideo = ({ url }: { url: string }) => {
-  const video = useRef<HTMLVideoElement>(null);
   const [volume, setVolume] = useState(SOFT_VOLUME);
+  const video = useGameSound<HTMLVideoElement>(volume);
   const [playing, setPlaying] = useState(false);
-  useEffect(() => {
-    if (video.current) video.current.volume = volume;
-  }, [volume]);
   const toggle = () => {
     const element = video.current;
     if (!element) return;
@@ -140,16 +140,29 @@ const PressVideo = ({ url }: { url: string }) => {
   );
 };
 
+const LoudVideo = ({ url }: { url: string }) => {
+  const video = useGameSound<HTMLVideoElement>(1, true);
+  return <video ref={video} className="game-file" src={url} controls loop playsInline />;
+};
+
+const LoudSound = ({ url }: { url: string }) => {
+  const sound = useGameSound<HTMLAudioElement>(1, true);
+  return <audio ref={sound} className="game-audio" src={url} controls />;
+};
+
 const GameMedia = ({
   files,
   caption,
   big = false,
   press = false,
+  thumb = false,
 }: {
   files: GameFileView[];
   caption?: string;
   big?: boolean;
   press?: boolean;
+  // Small and silent: a click on it opens the real one.
+  thumb?: boolean;
 }) => (
   <div className={big ? "game-media is-big" : "game-media"}>
     {files.map((file) =>
@@ -171,23 +184,17 @@ const GameMedia = ({
           alt={file.name}
         />
       ) : file.kind === "video" ? (
-        <video
-          key={file.id}
-          className="game-file"
-          src={file.url}
-          controls
-          autoPlay
-          loop
-          playsInline
-        />
+        thumb ? (
+          <video key={file.id} className="game-file" src={file.url} autoPlay muted loop playsInline />
+        ) : (
+          <LoudVideo key={file.id} url={file.url} />
+        )
+      ) : thumb ? (
+        <span key={file.id} className="game-file game-sound-thumb">
+          🔊
+        </span>
       ) : (
-        <audio
-          key={file.id}
-          className="game-audio"
-          src={file.url}
-          controls
-          autoPlay
-        />
+        <LoudSound key={file.id} url={file.url} />
       ),
     )}
     {caption ? (
@@ -671,24 +678,30 @@ const TextForm = ({
   label: string;
   placeholder: string;
   maxLength: number;
-  onSend: (text: string) => void;
+  // False when it could not leave: the text stays there.
+  onSend: (text: string) => Promise<boolean>;
   // When time is about to run out, what was typed is sent anyway.
   endsAt?: number;
   now?: number;
   autoFocus?: boolean;
 }) => {
   const [text, setText] = useState("");
+  const [failed, setFailed] = useState(false);
+  const send = async () => {
+    const wanted = text.trim();
+    if (!wanted) return;
+    setText("");
+    const sent = await onSend(wanted).catch(() => false);
+    setFailed(!sent);
+    if (!sent) setText((typed) => typed || wanted);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!text.trim()) return;
-    onSend(text.trim());
-    setText("");
+    void send();
   };
   const late = endsAt !== undefined && now !== undefined && endsAt - now <= AUTO_SEND_BEFORE_MS;
   useEffect(() => {
-    if (!late || !text.trim()) return;
-    onSend(text.trim());
-    setText("");
+    if (late) void send();
     // Only once time runs out.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [late]);
@@ -706,6 +719,11 @@ const TextForm = ({
       <button type="submit" className="pill primary" disabled={!text.trim()}>
         Envoyer
       </button>
+      {failed && (
+        <p className="error" role="alert">
+          Pas de connexion : ce n’est pas parti. Réessaie.
+        </p>
+      )}
     </form>
   );
 };
@@ -728,7 +746,7 @@ const GuessWords = ({ game, now }: { game: GameView; now: number }) => {
           maxLength={40}
           endsAt={game.endsAt}
           now={now}
-          onSend={(text) => void window.liveChat.gameSay(game.id, text)}
+          onSend={(text) => window.liveChat.gameSay(game.id, text)}
         />
       ) : (
         <p className="hint">C’est noté. On attend les autres.</p>
@@ -992,9 +1010,11 @@ const Collect = ({
           label="Réponse en texte"
           placeholder="Ou écris-la ici"
           maxLength={MAX_CAPTION_LENGTH}
-          onSend={(text) =>
-            void run(() => window.liveChat.sendGameText(game.id, text))
-          }
+          onSend={async (text) => {
+            const result = await window.liveChat.sendGameText(game.id, text);
+            setError(sendError(result));
+            return result.ok;
+          }}
         />
       )}
       {error && (
@@ -1040,7 +1060,7 @@ const Write = ({ game, party, now }: { game: GameView; party: PartyView; now: nu
                   endsAt={game.endsAt}
                   now={now}
                   autoFocus={index === 0}
-                  onSend={(text) => void window.liveChat.gameSay(game.id, text, entry.id)}
+                  onSend={(text) => window.liveChat.gameSay(game.id, text, entry.id)}
                 />
               )}
             </div>
@@ -1109,6 +1129,38 @@ const MyWord = ({ game }: { game: GameView }) => (
   </div>
 );
 
+// One picture over everything. A click beside it, the cross or Escape closes it.
+const Zoom = ({ onClose, children }: { onClose: () => void; children: ReactNode }) => {
+  const box = useLeave<HTMLDivElement>({ by: { opacity: 0 } });
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div
+      ref={box}
+      className="under-zoom"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Image en grand"
+      data-testid="under-zoom"
+      onClick={(event) => {
+        if (!(event.target as Element).closest(".game-press-video, .game-audio")) onClose();
+      }}
+    >
+      <button type="button" className="round glassy under-zoom-close" aria-label="Fermer" autoFocus onClick={onClose}>
+        ×
+      </button>
+      {children}
+    </div>
+  );
+};
+
 // Undercover: one column per player, their pictures under their name, and the vote under each column.
 const UnderColumns = ({ game, party, voting = false }: { game: GameView; party: PartyView; voting?: boolean }) => {
   const me = party.memberId;
@@ -1120,9 +1172,9 @@ const UnderColumns = ({ game, party, voting = false }: { game: GameView; party: 
     <div className="under-columns" data-testid="under-columns">
       {zoom &&
         createPortal(
-          <button type="button" className="under-zoom" data-testid="under-zoom" aria-label="Fermer" onClick={() => setZoom(null)}>
+          <Zoom onClose={() => setZoom(null)}>
             <GameMedia files={zoom.files} big press />
-          </button>,
+          </Zoom>,
           document.body,
         )}
       {game.players.map((id, index) => {
@@ -1145,7 +1197,7 @@ const UnderColumns = ({ game, party, voting = false }: { game: GameView; party: 
             <div className="under-posts">
               {posts.map((post) => (
                 <button key={post.id} type="button" className="under-post" title="Voir en grand" onClick={() => setZoom(post)}>
-                  <GameMedia files={post.files} />
+                  <GameMedia files={post.files} thumb />
                 </button>
               ))}
               {game.phase === "write" &&
@@ -1615,7 +1667,12 @@ const Board = ({
       )}
       {game.phase !== "done" && <Faces game={game} party={party} />}
       <div
-        key={`${game.phase}-${game.round}-${game.entries.map((entry) => entry.id).join()}`}
+        // Not while people send or post: what someone is writing or choosing would start over each time.
+        key={
+          game.phase === "collect" || game.kind === "undercover"
+            ? game.phase
+            : `${game.phase}-${game.round}-${game.entries.map((entry) => entry.id).join()}`
+        }
         className="game-body scroll"
       >
         <Fit>
@@ -1690,13 +1747,18 @@ const PartyGames = ({
   onAnswer: (game: GameView) => void;
 }) => {
   const game = state.game;
-  const now = useNow(active && game !== null && game.phase !== "done");
+  // Whoever plays keeps the clock running from any tab: what they made leaves by itself at the end of the time.
+  const now = useNow(game !== null && game.phase !== "done" && (active || game.players.includes(party.memberId)));
+  const { volume, muted } = state.settings;
+  const loudness = muted ? 0 : volume / 100;
+  const sound = useMemo(() => ({ volume: loudness, active }), [loudness, active]);
   // A finished game stays until someone looks elsewhere.
   const [closed, setClosed] = useState<string | null>(null);
   const shown =
     game && !(game.phase === "done" && closed === game.id) ? game : null;
   if (!shown) return <Picker party={party} />;
   return (
+    <GameSound.Provider value={sound}>
     <MascotEffects.Provider value={state.settings.gameEffects}>
       {shown.phase === "lobby" ? (
         <Lobby game={shown} party={party} now={now} />
@@ -1711,6 +1773,7 @@ const PartyGames = ({
         />
       )}
     </MascotEffects.Provider>
+    </GameSound.Provider>
   );
 };
 
@@ -1732,14 +1795,14 @@ export const GamesScreen = (props: GamesProps) => {
   }, [gameId]);
   if (!guildId) return <PartyGames {...props} />;
   const switcher = (
-      <div className="tabs games-switch" role="group" aria-label="Choix du jeu">
+      <Tabs className="games-switch" label="Choix du jeu" chosen={tab}>
         <button type="button" className={tab === "melody" ? "tab is-active" : "tab"} aria-pressed={tab === "melody"} onClick={() => setTab("melody")}>
           Melody Tycoon
         </button>
         <button type="button" className={tab === "party" ? "tab is-active" : "tab"} aria-pressed={tab === "party"} onClick={() => setTab("party")}>
           Jeux de party
         </button>
-      </div>
+      </Tabs>
   );
   if (tab === "melody") {
     return (

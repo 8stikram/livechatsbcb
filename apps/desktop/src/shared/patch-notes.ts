@@ -3,6 +3,27 @@ export type PatchNote = { version: string; date: string; items: string[] };
 // Newest first, as they are shown. Publishing refuses a version that has no notes here.
 export const PATCH_NOTES: PatchNote[] = [
   {
+    version: '0.27.0',
+    date: '22 décembre 2026',
+    items: [
+      'Connexion : l’app se reconnecte toute seule après une veille ou une coupure, et une coupure pendant un envoi ne bloque plus les suivants',
+      'Un média raté pendant une coupure est retenté tout seul. Un texte renvoyé après une coupure ne passe plus deux fois',
+      'Un écran qui plante se relance tout seul, et la détection du jeu en cours aussi',
+      'Moins de travail pendant que tu joues : le presse-papier est regardé cinq fois moins souvent',
+      'LiveChat : quand « Envoyer » est gris, une ligne dit pourquoi. Ce que tu prépares pendant un envoi n’est plus effacé',
+      'Chuchoter : si ton pote est parti, le message ne part plus à tout le monde par erreur',
+      'Bibliothèque et party : un bouton « ⋯ » ouvre le menu du clic droit. « Effacer la recherche » quand rien n’est trouvé',
+      'Vider les images copiées, enlever un favori ou une image demande une confirmation',
+      '« Mode clean » s’appelle maintenant « Arrêter » et « Reprendre » partout',
+      'Jeux : ce que tu écris ou choisis ne repart plus de zéro quand un autre envoie. Les médias des jeux suivent ton volume et se taisent sur un autre onglet',
+      'Question débile : une réponse finie trop tard ne part plus à toute la party sans te demander',
+      'Undercover : si l’undercover quitte, la manche se termine. Échap ou la croix ferme l’image en grand',
+      'Devine Vite : la partie s’arrête seule si plus personne ne trouve, et un double clic ne compte plus deux mots',
+      'Doublage : bouton « Réessayer » pour le micro, et ta vidéo choisie reste là si l’envoi rate',
+      'Animations : les messages, les fenêtres et « C’est ton tour » partent en douceur, et tous les onglets ont le trait qui glisse',
+    ],
+  },
+  {
     version: '0.26.0',
     date: '18 décembre 2026',
     items: [

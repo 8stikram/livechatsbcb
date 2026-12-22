@@ -223,6 +223,8 @@ const rotateCode = async (request: Request, env: Env, partyId: string): Promise<
   // The party of a Discord server has no code to change.
   if (!currentCode) return fail('unauthorized', 401);
 
+  if (!(await party.mayRotate())) return fail('rate_limited', 429);
+
   const code = await directoryOf(env).rotate(partyId, currentCode);
   await party.setCode(code);
   return json({ code });
@@ -266,7 +268,7 @@ const createMedia = async (request: Request, env: Env, partyId: string): Promise
     const fileId = index === 0 ? mediaId : crypto.randomUUID();
     // One retry per part is plenty, and the monthly budget counts it: creating, finishing, and two attempts per part.
     const attempts = 2 * mediaPartCount(file.size);
-    const opened = await directoryOf(env).openUpload(mediaKey(partyId, fileId), file.size, file.contentType, attempts + 2);
+    const opened = await directoryOf(env).openUpload(mediaKey(partyId, fileId), file.size, file.contentType, attempts + 2, allowed.memberId);
     if (!opened.ok) {
       // All the files or none: half a media is never sent.
       for (const { fileId: done } of uploads) await directoryOf(env).closeUpload(mediaKey(partyId, done));
@@ -275,7 +277,7 @@ const createMedia = async (request: Request, env: Env, partyId: string): Promise
     uploads.push({ fileId, uploadId: opened.uploadId, size: file.size, attempts });
   }
 
-  await party.registerUpload(mediaId, allowed.memberId, draft, uploads);
+  await party.registerUpload(mediaId, allowed.memberId, draft, uploads, allowed.round);
   return json({ mediaId, fileIds: uploads.map(({ fileId }) => fileId) }, 201);
 };
 
@@ -319,7 +321,7 @@ const completeMedia = async (request: Request, env: Env, partyId: string, mediaI
   }
 
   await directoryOf(env).confirmUpload(key);
-  await party.finishUpload(mediaId);
+  await closeUploads(env, partyId, await party.finishUpload(mediaId));
   return new Response(null, { status: 204 });
 };
 

@@ -1,9 +1,12 @@
 import { createServer, type Server } from 'node:http';
 
 // Stands in for Discord in the tests: the same answers on the same routes, with nothing real behind them.
+// Several runs at once each need their own ports: TEST_SHARD tells them apart.
+export const PORT_SHIFT = 100 * (Number(process.env['TEST_SHARD']) || 0);
+
 export const FAKE_DISCORD = {
-  port: 8797,
-  url: 'http://127.0.0.1:8797/api',
+  port: 8797 - PORT_SHIFT,
+  url: `http://127.0.0.1:${8797 - PORT_SHIFT}/api`,
   clientId: '100000000000000001',
   clientSecret: 'test-secret',
 } as const;

@@ -107,7 +107,7 @@ export const KeysPanel = ({ state }: { state: AppState }) => {
 
       <section className="glass panel" aria-labelledby="my-keys-title">
         <h2 id="my-keys-title">Mes touches</h2>
-        {actionRow('cleanKey', 'Mode clean (tout couper chez moi)', 'clean-key')}
+        {actionRow('cleanKey', 'Arrêter / Reprendre (tout couper chez moi)', 'clean-key')}
         {actionRow('skipKey', 'Passer pour tout le monde', 'skip-key')}
         {actionRow('skipMineKey', 'Passer pour moi', 'skip-mine-key')}
         {actionRow(

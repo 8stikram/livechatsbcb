@@ -32,7 +32,7 @@ export class AppTray {
       if (clean) for (let index = 0; index < bitmap.length; index += 4) for (let color = 0; color < 3; color++) bitmap[index + color] = bitmap[index + color]! >> 2;
       const { width, height } = this.normalIcon.getSize();
       this.tray.setImage(clean ? nativeImage.createFromBitmap(bitmap, { width, height }) : this.normalIcon);
-      this.tray.setToolTip(clean ? 'LiveChatSBCB : mode clean actif' : 'LiveChatSBCB');
+      this.tray.setToolTip(clean ? 'LiveChatSBCB : arrêté chez toi' : 'LiveChatSBCB');
     }
     this.muted = muted;
     this.clean = clean;
@@ -42,7 +42,7 @@ export class AppTray {
       Menu.buildFromTemplate([
         { label: 'Ouvrir LiveChatSBCB', click: () => open() },
         { label: 'Couper le son', type: 'checkbox', checked: muted, click: (item) => setMuted(item.checked) },
-        { label: 'Mode clean', type: 'checkbox', checked: clean, click: (item) => setClean(item.checked) },
+        { label: 'Arrêter chez moi', type: 'checkbox', checked: clean, click: (item) => setClean(item.checked) },
         { type: 'separator' },
         { label: 'Quitter', click: () => quit() },
       ]),

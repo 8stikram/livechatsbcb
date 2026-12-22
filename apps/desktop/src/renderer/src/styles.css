@@ -2517,6 +2517,17 @@ select.input {
   gap: 6px;
 }
 
+/* In a narrow column, the buttons go under the sound rather than out of the frame. */
+.now-controls {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.now-controls .skip-buttons {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+}
+
 /* A file on its way in from outside: the whole window takes it, even where it can usually be dragged. */
 .is-dropping,
 .is-dropping * {
@@ -2655,7 +2666,6 @@ html.mac .app.is-login > .banner {
   from {
     opacity: 0;
     transform: translateY(-12px);
-    margin-bottom: -56px;
   }
 }
 
@@ -2708,6 +2718,7 @@ html.calm *:not(.progress i, .spinner, .sound-bars i),
 html.calm *::before,
 html.calm *::after {
   animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
   animation-delay: 0s !important;
   transition-duration: 1ms !important;
 }
@@ -2739,6 +2750,7 @@ html.calm .launch {
   *::before,
   *::after {
     animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
 
@@ -3735,7 +3747,8 @@ html.live-pulse .avatar.has-ring.is-live,
   overflow-x: hidden;
 }
 
-.party-side > * {
+.party-side > *,
+.party-side > .panel.is-short {
   flex: none;
 }
 
@@ -6394,11 +6407,71 @@ html.calm body::before {
   border: 0;
   background: rgb(0 0 0 / 82%);
   cursor: zoom-out;
+  animation: pop-in 220ms var(--ease) backwards;
 }
-.under-zoom img,
-.under-zoom video {
+.under-zoom-close {
+  position: absolute;
+  top: 48px;
+  right: 24px;
+}
+.game-sound-thumb {
+  display: grid;
+  place-items: center;
+  min-height: 64px;
+  font-size: 28px;
+}
+
+/* Shown for five seconds: it leaves on its own just before. */
+.poll-banner.game-invite.turn-banner {
+  animation:
+    poll-drop var(--spring-time) var(--spring) backwards,
+    poll-leave 360ms cubic-bezier(0.3, 0, 1, 1) 4.6s forwards;
+}
+
+/* The copy of something that just left, while it fades. */
+.is-ghost {
+  z-index: 900;
+  pointer-events: none;
+  animation: none !important;
+  view-transition-name: none !important;
+}
+
+.confirm-button[data-other] {
+  flex-direction: column;
+  gap: 0;
+}
+.confirm-button[data-other]::after {
+  content: attr(data-other);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.more-button {
+  flex: none;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.shelf-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 120px;
+  color: var(--muted, rgb(255 255 255 / 65%));
+}
+.shelf-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+.under-zoom .game-media.is-big img,
+.under-zoom .game-media.is-big video {
+  width: auto;
+  height: 78vh;
   max-width: 90vw;
-  max-height: 85vh;
+  max-height: none;
   object-fit: contain;
   border-radius: 14px;
 }

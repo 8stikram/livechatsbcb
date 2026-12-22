@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { Tabs } from './glide';
+import { useLeave } from './leave';
 import { createPortal, flushSync } from 'react-dom';
 import {
   MAX_CAPTION_LENGTH,
@@ -421,33 +423,43 @@ const DraftRow = ({
 );
 
 // A whisper: only the chosen friends see it, and the others never know.
-const WhisperPicker = ({ state, to, onChange }: { state: AppState; to: string[]; onChange: (to: string[]) => void }) => {
+const WhisperPicker = ({
+  state,
+  to,
+  open,
+  onOpen,
+  onChange,
+}: {
+  state: AppState;
+  to: string[];
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  onChange: (to: string[]) => void;
+}) => {
   const others = (state.party?.members ?? []).filter((member) => member.online && member.id !== state.party?.memberId);
-  const [chosen, setOpen] = useState(false);
-  const open = chosen || to.length > 0;
-  if (others.length === 0 && to.length === 0) return null;
+  if (others.length === 0 && !open) return null;
   const toggle = (id: string) => onChange(to.includes(id) ? to.filter((chosen) => chosen !== id) : [...to, id]);
 
   return (
     <div className="whisper" data-testid="whisper">
       <div className="field-line">
         <span>Pour</span>
-        <div className="tabs whisper-mode" role="group" aria-label="Pour qui">
+        <Tabs className="whisper-mode" label="Pour qui" chosen={open ? 'some' : 'all'}>
           <button
             type="button"
             className={open ? 'tab' : 'tab is-active'}
             aria-pressed={!open}
             onClick={() => {
-              setOpen(false);
+              onOpen(false);
               onChange([]);
             }}
           >
             Tout le monde
           </button>
-          <button type="button" className={open ? 'tab is-active' : 'tab'} aria-pressed={open} data-testid="whisper-open" onClick={() => setOpen(true)}>
+          <button type="button" className={open ? 'tab is-active' : 'tab'} aria-pressed={open} data-testid="whisper-open" onClick={() => onOpen(true)}>
             Chuchoter
           </button>
-        </div>
+        </Tabs>
       </div>
       {open && (
         <>
@@ -479,6 +491,31 @@ const sendLabel = (state: AppState, to: string[]): string => {
   return `Chuchoter à ${state.party?.members.find(({ id }) => id === to[0])?.name ?? '1 pote'}`;
 };
 
+const SpeechConfirm = ({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) => {
+  const box = useLeave<HTMLDivElement>();
+  return (
+    <div
+      ref={box}
+      className="speech-confirm"
+      role="alertdialog"
+      aria-label="Confirmer la voix robot"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onCancel();
+      }}
+    >
+      <p>Tu es sûr ? La voix robot s’entend chez tout le monde, et ça peut vite être pénible.</p>
+      <div className="field-line">
+        <button type="button" className="pill quiet small" autoFocus onClick={onCancel}>
+          Annuler
+        </button>
+        <button type="button" className="pill secondary small" onClick={onConfirm}>
+          Oui, lire
+        </button>
+      </div>
+    </div>
+  );
+};
+
 const SHELVES: Array<['image' | 'video' | 'audio', string]> = [
   ['image', 'Image'],
   ['video', 'Vidéo'],
@@ -494,6 +531,8 @@ export const MediaScreen = ({
   onWhisperTo: setWhisperTo,
   gameAnswer,
   onGameAnswer,
+  tooLate,
+  onTooLate,
 }: {
   state: AppState;
   files: DraftFiles;
@@ -501,10 +540,13 @@ export const MediaScreen = ({
   active: boolean;
   // Kept by the window, so that the party can open this tab already whispering to someone.
   whisperTo: string[];
-  onWhisperTo: (to: string[]) => void;
+  onWhisperTo: Dispatch<SetStateAction<string[]>>;
   // While answering the question game: what is made here goes to the game.
   gameAnswer: { gameId: string; prompt: string } | null;
   onGameAnswer: (sent: boolean) => void;
+  // The game stopped waiting while this answer was being made: it must not leave to the whole party by mistake.
+  tooLate: boolean;
+  onTooLate: () => void;
 }) => {
   const { link, linkVolume, picture, sound, leader, hasFiles, clip, unreadable, caption, displayMs, videoMuted, soundMuted } = files;
   const [linkProblem, setLinkProblem] = useState<string | null>(null);
@@ -521,6 +563,9 @@ export const MediaScreen = ({
   const [changingLength, setChangingLength] = useState(false);
   // Someone who left can't be whispered to.
   const to = whisperTo.filter((id) => state.party?.members.some((member) => member.id === id && member.online));
+  const [whisperOn, setWhisperOn] = useState(false);
+  const whispering = whisperOn || whisperTo.length > 0;
+  const nobodyToWhisper = whispering && to.length === 0 && gameAnswer === null;
   const captionField = useRef<HTMLTextAreaElement>(null);
 
   const speak = files.speak && caption.trim() !== '';
@@ -541,6 +586,30 @@ export const MediaScreen = ({
       : caption.trim().length > 0;
   const selectedLayer = advanced ? (scene.layers.find(({ key }) => key === scene.selected) ?? null) : null;
   const isOnline = canSendIn(state.party);
+  const [sending, setSending] = useState(false);
+  const sendingNow = useRef(false);
+  const nameOfWhisper = state.party?.members.find(({ id }) => id === whisperTo[0])?.name;
+  // Why the button is grey, in one line.
+  const blocked = !isOnline
+    ? 'Pas de connexion à la party pour le moment.'
+    : tooLate
+      ? null
+      : gameAnswer && !advanced
+        ? null
+        : !hasContent
+          ? advanced
+            ? 'Ajoute une image, une vidéo ou un son.'
+            : 'Ajoute un fichier, un lien ou un texte.'
+          : nobodyToWhisper
+            ? whisperTo.length > 0
+              ? `${nameOfWhisper ?? 'Ce pote'} est parti. Choisis quelqu’un d’autre, ou « Tout le monde ».`
+              : 'Choisis à qui chuchoter.'
+            : null;
+  const canSend = hasContent && isOnline && !isUploading && !sending && !tooLate && !nobodyToWhisper && (gameAnswer === null || advanced);
+  // Nothing left of that answer: nothing to be careful about.
+  useEffect(() => {
+    if (tooLate && !hasContent) onTooLate();
+  }, [tooLate, hasContent]);
 
   const pick = async (slot?: DraftSlot) => {
     setError(null);
@@ -679,6 +748,18 @@ export const MediaScreen = ({
   useEffect(() => () => window.clearTimeout(sentTimer.current), []);
 
   const send = async () => {
+    if (sendingNow.current) return;
+    sendingNow.current = true;
+    setSending(true);
+    try {
+      await sendIt();
+    } finally {
+      sendingNow.current = false;
+      setSending(false);
+    }
+  };
+
+  const sendIt = async () => {
     setError(null);
     setSaved(false);
     stopPreview();
@@ -692,11 +773,12 @@ export const MediaScreen = ({
     if (result.ok) {
       const clear = () => {
         if (advanced) {
-          scene.clearStage();
-          if (sceneLink) files.setLink(null);
-        } else files.reset();
+          scene.clearSent();
+          if (sceneLink) files.clearSent();
+        } else files.clearSent();
         files.setSpeak(false);
-        setWhisperTo([]);
+        setWhisperOn(false);
+        setWhisperTo((chosen) => (chosen === whisperTo ? [] : chosen));
         // Keeps whatever was typed while this one was on its way.
         files.setCaption((typed) => (typed === caption ? '' : typed));
         setJustSent(true);
@@ -731,13 +813,13 @@ export const MediaScreen = ({
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.key === 'Enter' && hasContent && isOnline && !isUploading) {
+      if (event.ctrlKey && event.key === 'Enter' && !event.repeat && canSend) {
         event.preventDefault();
         void send();
         return;
       }
       const target = event.target as HTMLElement;
-      if (!advanced || target.closest('input, textarea, select')) return;
+      if (!advanced || target.closest('input:not([type="range"]), textarea, select')) return;
       const key = event.key.toLowerCase();
       if (event.ctrlKey && key === 'z') {
         event.preventDefault();
@@ -755,14 +837,14 @@ export const MediaScreen = ({
   });
 
   const modeSwitch = (
-    <div className="tabs media-mode" role="group" aria-label="Mode">
+    <Tabs className="media-mode" label="Mode" chosen={advanced ? 'advanced' : 'simple'}>
       <button type="button" className={advanced ? 'tab' : 'tab is-active'} aria-pressed={!advanced} onClick={() => void switchMode(false)}>
         Simple
       </button>
       <button type="button" className={advanced ? 'tab is-active' : 'tab'} aria-pressed={advanced} onClick={() => void switchMode(true)}>
         Avancé
       </button>
-    </div>
+    </Tabs>
   );
 
   return (
@@ -1018,24 +1100,13 @@ export const MediaScreen = ({
         )}
 
         {!selectedLayer && confirmingSpeech && (
-          <div className="speech-confirm" role="alertdialog" aria-label="Confirmer la voix robot">
-            <p>Tu es sûr ? La voix robot s’entend chez tout le monde, et ça peut vite être pénible.</p>
-            <div className="field-line">
-              <button type="button" className="pill quiet small" onClick={() => setConfirmingSpeech(false)}>
-                Annuler
-              </button>
-              <button
-                type="button"
-                className="pill secondary small"
-                onClick={() => {
-                  files.setSpeak(true);
-                  setConfirmingSpeech(false);
-                }}
-              >
-                Oui, lire
-              </button>
-            </div>
-          </div>
+          <SpeechConfirm
+            onCancel={() => setConfirmingSpeech(false)}
+            onConfirm={() => {
+              files.setSpeak(true);
+              setConfirmingSpeech(false);
+            }}
+          />
         )}
 
         {!selectedLayer && speak && isLongerThanSpoken(caption) && (
@@ -1079,7 +1150,13 @@ export const MediaScreen = ({
         )}
 
         {selectedLayer || link ? null : saveName !== null ? (
-          <form className="save-form" onSubmit={(event) => void save(event)}>
+          <form
+            className="save-form"
+            onSubmit={(event) => void save(event)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setSaveName(null);
+            }}
+          >
             <label className="field">
               <span>Nom de ce LiveChat</span>
               <input
@@ -1156,7 +1233,7 @@ export const MediaScreen = ({
           </button>
         )}
 
-        {!state.upload && !gameAnswer && <WhisperPicker state={state} to={to} onChange={setWhisperTo} />}
+        {!state.upload && !gameAnswer && <WhisperPicker state={state} to={to} open={whispering} onOpen={setWhisperOn} onChange={setWhisperTo} />}
 
         {state.upload ? (
           <div className="upload" role="status">
@@ -1179,7 +1256,8 @@ export const MediaScreen = ({
             type="button"
             className={justSent ? 'pill primary is-sent' : 'pill primary'}
             data-tour="send"
-            disabled={!hasContent || !isOnline || (gameAnswer !== null && !advanced)}
+            disabled={!canSend}
+            title="Ctrl + Entrée"
             onClick={() => void send()}
           >
             {justSent && (
@@ -1190,6 +1268,20 @@ export const MediaScreen = ({
             {gameAnswer ? 'Envoyer au jeu' : sendLabel(state, to)}
           </button>
         )}
+        {tooLate && (
+          <div className="game-answer-note" role="status" data-testid="too-late">
+            <p>Trop tard pour le jeu.</p>
+            <button type="button" className="pill secondary small" onClick={onTooLate}>
+              L’envoyer à la party
+            </button>
+          </div>
+        )}
+        {!state.upload && blocked && (
+          <p className="hint" data-testid="send-blocked">
+            {blocked}
+          </p>
+        )}
+        {!state.upload && canSend && !justSent && <p className="hint">Ou Ctrl + Entrée.</p>}
 
         {error && (
           <p className="error" role="alert">

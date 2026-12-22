@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { DUB_LOOK_PARTS, MAX_DUB_CLIP_MS, type DubLook, type DubLookPart } from "@livechatsbcb/protocol";
 import type { GameSendResult, GameView, PartyView } from "../../../shared/ipc";
 import { DubCharacter, LOOK_NAMES } from "./DubCharacter";
 import { DubPlayback, findSpeech, loadTake, ORIGINAL_VOLUME, randomLook, SPEECH_STEP_MS, TakeRecorder } from "./dub";
+import { GameSound } from "./game-sound";
 import { LibraryPicker } from "./LibraryPicker";
 import { errorMessage } from "./messages";
 
@@ -108,6 +109,7 @@ type Chosen = { ref: string; url: string; name: string };
 
 const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chosen; onBack: () => void }) => {
   const video = useRef<HTMLVideoElement>(null);
+  const { volume } = useContext(GameSound);
   const [totalMs, setTotalMs] = useState(0);
   const [startMs, setStartMs] = useState(0);
   const [lengthMs, setLengthMs] = useState(MAX_DUB_CLIP_MS);
@@ -121,7 +123,7 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
     const element = video.current;
     if (!element) return;
     element.currentTime = start / 1_000;
-    element.volume = 0.6;
+    element.volume = 0.6 * volume;
     stopAt.current = (start + length) / 1_000;
     void element.play();
   };
@@ -215,8 +217,6 @@ const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
           <p className="game-ask" data-testid="dub-video-sent">
             Ta vidéo est envoyée ✓ Fais ton perso en attendant les autres.
           </p>
-        ) : game.sending > 0 ? (
-          <p className="game-ask">Envoi de ta vidéo…</p>
         ) : chosen ? (
           <PassagePicker game={game} chosen={chosen} onBack={() => setChosen(null)} />
         ) : (
@@ -246,7 +246,6 @@ const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
         createPortal(
           <LibraryPicker
             shelf="video"
-            onShelf={() => {}}
             onClose={() => setLibrary(false)}
             onPick={(file) => {
               setLibrary(false);
@@ -269,12 +268,16 @@ const SpeechBar = ({ speech, progress }: { speech: boolean[] | null; progress: n
   </div>
 );
 
-const useMicrophone = () => {
+// Only while it is needed: once the dub is sent, the microphone is let go.
+const useMicrophone = (on: boolean) => {
+  const [attempt, setAttempt] = useState(0);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [level, setLevel] = useState(0);
   const [refused, setRefused] = useState(false);
   useEffect(() => {
+    if (!on) return;
     let stopped = false;
+    setRefused(false);
     let context: AudioContext | null = null;
     let frame = 0;
     let got: MediaStream | null = null;
@@ -302,9 +305,11 @@ const useMicrophone = () => {
       cancelAnimationFrame(frame);
       void context?.close().catch(() => {});
       got?.getTracks().forEach((track) => track.stop());
+      setStream(null);
+      setLevel(0);
     };
-  }, []);
-  return { stream, level, refused };
+  }, [on, attempt]);
+  return { stream, level, refused, retry: () => setAttempt((count) => count + 1) };
 };
 
 type Take = { wav: Uint8Array; buffer: AudioBuffer };
@@ -318,7 +323,8 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
   const sent = game.mySent >= 1;
   const url = video?.files[0]?.url ?? null;
   const element = useRef<HTMLVideoElement>(null);
-  const mic = useMicrophone();
+  const mic = useMicrophone(!sent);
+  const { volume } = useContext(GameSound);
   const recorder = useRef(new TakeRecorder());
   const playback = useRef(new DubPlayback());
   const [speech, setSpeech] = useState<boolean[] | null>(null);
@@ -359,7 +365,7 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
       window.clearInterval(tick);
       const target = element.current!;
       target.currentTime = clipStartMs / 1_000;
-      target.volume = ORIGINAL_VOLUME;
+      target.volume = ORIGINAL_VOLUME * volume;
       recorder.current.start(mic.stream!);
       void target.play();
       setStartedAt(Date.now());
@@ -383,6 +389,8 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
     setSending(false);
   };
 
+  // Counting down, dubbing and sending must fit in what is left.
+  const tooShort = game.endsAt - now < COUNTDOWN * 1_000 + durationMs + 1_000;
   const late = game.endsAt - now <= AUTO_SEND_BEFORE_MS;
   useEffect(() => {
     if (late && take && !sent) void send();
@@ -418,9 +426,14 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
             </span>
           </div>
           {mic.refused ? (
-            <p className="error" role="alert">
-              Pas de micro. Vérifie qu’il est branché et autorisé.
-            </p>
+            <div className="game-actions">
+              <p className="error" role="alert">
+                Pas de micro. Vérifie qu’il est branché et autorisé.
+              </p>
+              <button type="button" className="pill secondary" data-testid="dub-mic-retry" onClick={mic.retry}>
+                Réessayer
+              </button>
+            </div>
           ) : (
             <div className="game-actions">
               {step !== "done" && (
@@ -428,7 +441,7 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
                   type="button"
                   className="toy-button big"
                   data-testid="dub-record"
-                  disabled={!mic.stream || !url || step !== "idle"}
+                  disabled={!mic.stream || !url || step !== "idle" || tooShort}
                   onClick={record}
                 >
                   🎙️ Enregistrer
@@ -439,11 +452,11 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
                   <button
                     type="button"
                     className="pill quiet"
-                    onClick={() => void playback.current.play(element.current, clipStartMs, durationMs, take.buffer, setLevel, () => setLevel(0))}
+                    onClick={() => void playback.current.play(element.current, clipStartMs, durationMs, take.buffer, setLevel, () => setLevel(0), volume)}
                   >
                     ▶ Réécouter
                   </button>
-                  {tries < TAKES_ALLOWED && (
+                  {tries < TAKES_ALLOWED && !tooShort && (
                     <button type="button" className="pill quiet" data-testid="dub-retry" onClick={record}>
                       🔁 Refaire (1 fois)
                     </button>
@@ -455,6 +468,7 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
               )}
             </div>
           )}
+          {step === "idle" && tooShort && !mic.refused && <p className="hint">Plus assez de temps pour doubler ce passage.</p>}
           {error && (
             <p className="error" role="alert">
               {error}
@@ -473,16 +487,29 @@ const useDubPlayer = (element: React.RefObject<HTMLVideoElement | null>, video: 
   const playback = useRef(new DubPlayback());
   const [level, setLevel] = useState(0);
   const [playing, setPlaying] = useState<string | null>(null);
+  const { volume, active } = useContext(GameSound);
+  const wanted = useRef<string | null>(null);
   useEffect(() => () => playback.current.stop(), []);
+  // Nothing plays behind another tab.
+  useEffect(() => {
+    if (active) return;
+    wanted.current = null;
+    playback.current.stop();
+    setLevel(0);
+    setPlaying(null);
+  }, [active]);
   const play = async (take: Entry) => {
     const url = take.files[0]?.url;
-    if (!url || !video) return;
+    if (!url || !video || !active) return;
     setPlaying(take.id);
+    wanted.current = take.id;
     const buffer = await loadTake(url).catch(() => null);
+    // Another one was asked for while this one was loading.
+    if (wanted.current !== take.id) return;
     await playback.current.play(element.current, video.clipStartMs, video.durationMs || MAX_DUB_CLIP_MS, buffer, setLevel, () => {
       setLevel(0);
       setPlaying(null);
-    });
+    }, volume);
   };
   return { play, level, playing };
 };

@@ -1,7 +1,7 @@
 import { createWriteStream, rmSync } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { MediaContentType, QueueItem, SessionResponse } from '@livechatsbcb/protocol';
@@ -9,6 +9,11 @@ import { forgetMediaFile, registerMediaFile } from './media-files';
 import { fetchMedia } from './party-api';
 
 const RETRY_DELAYS_MS = [0, 1_000, 3_000, 8_000];
+
+// Nothing received for this long: the connection is dead, whatever the system still believes.
+const STALL_MS = 20_000;
+// After every try failed, how long before starting again.
+const TRY_AGAIN_MS = 15_000;
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
@@ -33,12 +38,18 @@ export class MediaCache {
   private session: SessionResponse | null = null;
   private queue: QueueItem[] = [];
   private pumping = false;
+  // What could not be downloaded, and when to try again. Never, when the service no longer has it.
+  private readonly failed = new Map<string, number>();
 
   constructor(
     private readonly root: string,
     private readonly onReady: (mediaId: string) => void,
   ) {
-    rmSync(root, { recursive: true, force: true });
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      // An antivirus holding one old file must not stop the app from starting. It goes next time.
+    }
   }
 
   private keyOf(mediaId: string, fileId: string): string {
@@ -61,6 +72,7 @@ export class MediaCache {
   forget(mediaId: string): void {
     this.seenInQueue.delete(mediaId);
     this.reported.delete(mediaId);
+    for (const key of this.failed.keys()) if (key.startsWith(`${mediaId}.`)) this.failed.delete(key);
     for (const [key, entry] of this.entries) {
       if (entry.mediaId !== mediaId) continue;
 
@@ -126,9 +138,13 @@ export class MediaCache {
     this.pumping = true;
     try {
       for (;;) {
-        const item = this.queue.find(({ id, files }) => files.some((file) => !this.entries.has(this.keyOf(id, file.id))));
+        const wanted = (mediaId: string, fileId: string) => {
+          const key = this.keyOf(mediaId, fileId);
+          return !this.entries.has(key) && (this.failed.get(key) ?? 0) <= Date.now();
+        };
+        const item = this.queue.find(({ id, files }) => files.some((file) => wanted(id, file.id)));
         if (!item || !this.session) return;
-        const file = item.files.find(({ id }) => !this.entries.has(this.keyOf(item.id, id)))!;
+        const file = item.files.find(({ id }) => wanted(item.id, id))!;
         if (await this.download(this.session, item.id, file)) this.reportIfReady(item);
       }
     } finally {
@@ -144,18 +160,35 @@ export class MediaCache {
     const { signal } = entry.controller;
     const target = join(this.root, key);
     const partial = `${target}.part`;
-    await mkdir(this.root, { recursive: true });
+    let gone = false;
 
     for (const delay of RETRY_DELAYS_MS) {
       if (delay) await sleep(delay);
       if (signal.aborted) break;
 
+      const stalled = new AbortController();
+      const either = AbortSignal.any([signal, stalled.signal]);
+      let watch = setTimeout(() => stalled.abort(), STALL_MS);
+      const stillComing = () => {
+        clearTimeout(watch);
+        watch = setTimeout(() => stalled.abort(), STALL_MS);
+      };
       try {
-        const response = await fetchMedia(session, file.id, signal);
-        if (response.status === 401 || response.status === 404) break;
+        await mkdir(this.root, { recursive: true });
+        const response = await fetchMedia(session, file.id, either);
+        if (response.status === 401 || response.status === 404) {
+          gone = true;
+          break;
+        }
         if (!response.ok || !response.body) continue;
 
-        await pipeline(Readable.fromWeb(response.body as NodeReadableStream), createWriteStream(partial), { signal });
+        const progress = new Transform({
+          transform(chunk, _encoding, done) {
+            stillComing();
+            done(null, chunk);
+          },
+        });
+        await pipeline(Readable.fromWeb(response.body as NodeReadableStream), progress, createWriteStream(partial), { signal: either });
         if ((await stat(partial)).size !== file.size) continue;
 
         await rename(partial, target);
@@ -165,13 +198,20 @@ export class MediaCache {
         if (signal.aborted) break;
         return true;
       } catch {
-        // Lost connection or a full disk: retried below, and in the end this PC just shows the rest without the file.
+        // Lost connection or a full disk: retried below, then again a little later while it is still wanted.
+      } finally {
+        clearTimeout(watch);
       }
     }
 
     if (entry.file) forgetMediaFile(entry.file.id);
     await rm(partial, { force: true }).catch(() => {});
     await rm(target, { force: true }).catch(() => {});
+    if (this.entries.get(key) === entry) {
+      this.entries.delete(key);
+      this.failed.set(key, gone ? Infinity : Date.now() + TRY_AGAIN_MS);
+      if (!gone) setTimeout(() => void this.pump(), TRY_AGAIN_MS + 50);
+    }
     return false;
   }
 }
