@@ -103,6 +103,8 @@ export const App = () => {
       }),
     [],
   );
+  // The key another app holds, once its message was closed: it comes back for another key.
+  const [keyWarningSeen, setKeyWarningSeen] = useState<string | null>(null);
   const [picking, setShownPicking] = useState(false);
   const shownPicking = useRef(false);
   shownPicking.current = picking;

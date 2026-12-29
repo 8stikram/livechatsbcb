@@ -2458,9 +2458,13 @@ describe.skipIf(online)('party flow in the real app', () => {
     // Everyone dubs at the same time: a countdown, the take, then sent.
     await phase('write').waitFor({ timeout: 60_000 });
     await host.control.getByTestId('dub-speech').waitFor();
+    // Wide enough to follow: it once was a few pixels.
+    expect((await host.control.getByTestId('dub-speech').boundingBox())!.width).toBeGreaterThan(300);
     for (const member of [host, guest]) await member.control.getByTestId('dub-record').click({ timeout: 15_000 });
     await host.control.getByTestId('dub-count').waitFor();
     await picture(host.control, 'world-coco-record.png');
+    await host.control.getByTestId('dub-take-choice').waitFor({ timeout: 30_000 });
+    await picture(host.control, 'world-coco-takes.png');
     for (const member of [host, guest]) await member.control.getByTestId('dub-send-take').click({ timeout: 30_000 });
 
     // The dubs play one by one, with the character of whoever made it, then the vote.

@@ -3883,6 +3883,10 @@ html.live-pulse .avatar.has-ring.is-live,
   opacity: 1;
 }
 
+.tag-line > .tag-add:first-child {
+  margin-left: -8px;
+}
+
 .tag-add {
   padding: 4px 8px;
   border-radius: 999px;
@@ -4017,7 +4021,9 @@ html.live-pulse .avatar.has-ring.is-live,
 
 .game-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  /* Never shorter than what is written on them: the button was cut. */
+  grid-auto-rows: minmax(max-content, 1fr);
   gap: 14px;
   overflow: auto;
   padding: 6px 4px 10px;
@@ -6534,6 +6540,7 @@ html.calm body::before {
 .dub-lobby { display: grid; gap: 12px; justify-items: center; }
 .dub-rounds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
 .dub-editor { display: flex; gap: 18px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.dub-editor-side { display: grid; gap: 10px; justify-items: center; }
 .dub-editor-stage { display: grid; gap: 8px; justify-items: center; }
 .dub-parts { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .dub-parts li { display: grid; grid-template-columns: 74px 30px 130px 30px; align-items: center; gap: 6px; }
@@ -6551,12 +6558,17 @@ html.calm body::before {
 .dub-editor.is-compact .dub-parts { grid-template-columns: repeat(2, auto); column-gap: 16px; }
 .dub-editor.is-compact .dub-parts li { grid-template-columns: 58px 28px 104px 28px; }
 .dub-collect-main { display: grid; gap: 10px; }
-.dub-video { width: 100%; min-width: min(100%, 420px); aspect-ratio: 16 / 9; object-fit: contain; max-height: 42vh; border-radius: 14px; background: #000; display: block; }
-.dub-screen { width: 100%; }
-.dub-passage { display: grid; gap: 8px; }
-.dub-slider { display: grid; gap: 2px; font-size: 13px; }
+.dub-video { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; max-height: 42vh; border-radius: 14px; background: #000; display: block; }
+.dub-screen { position: relative; width: 100%; border-radius: 14px; transition: box-shadow 200ms; }
+.dub-screen.is-live { box-shadow: 0 0 0 3px #e63946, 0 0 28px rgb(230 57 70 / 45%); }
+.dub-original {
+  position: absolute; top: 10px; left: 12px; padding: 3px 10px; border-radius: 999px;
+  background: rgb(0 0 0 / 65%); color: #fff; font-weight: 700; font-size: 13px;
+}
+.dub-passage { display: grid; gap: 10px; }
+.dub-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.dub-slider { display: grid; gap: 4px; font-size: 14px; }
 .dub-slider input { width: 100%; accent-color: var(--accent, #ff7a59); }
-.dub-screen { position: relative; }
 .dub-count {
   position: absolute; inset: 0; display: grid; place-items: center; font-size: 120px; font-weight: 900;
   color: #fff; text-shadow: 0 6px 30px rgb(0 0 0 / 60%); animation: dub-count 1s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;
@@ -6567,13 +6579,25 @@ html.calm body::before {
   font-weight: 800; font-size: 13px; animation: dub-blink 1s steps(2) infinite;
 }
 @keyframes dub-blink { 50% { opacity: 0.45; } }
+/* The voice of the video, and yours under it. */
 .dub-speech {
-  position: relative; display: flex; gap: 1px; height: 18px; margin-top: 8px; border-radius: 6px; overflow: hidden;
-  background: rgb(255 255 255 / 6%);
+  position: relative; display: grid; gap: 4px; width: 100%; padding: 6px 0; border-radius: 10px; overflow: hidden;
+  background: rgb(255 255 255 / 7%);
 }
-.dub-speech i { flex: 1; background: transparent; }
-.dub-speech i.is-talk { background: var(--accent, #ff7a59); box-shadow: 0 0 8px var(--accent, #ff7a59); }
-.dub-speech-head { position: absolute; top: 0; bottom: 0; width: 3px; background: #fff; border-radius: 2px; transition: left 250ms linear; }
+.dub-voice { display: flex; align-items: center; gap: 1px; height: 44px; }
+.dub-voice.is-yours { height: 26px; }
+.dub-voice i { flex: 1; min-width: 0; border-radius: 2px; background: rgb(140 130 160 / 45%); }
+.dub-voice i.is-talk { background: var(--accent, #ff7a59); }
+.dub-voice.is-yours i.is-talk { background: #2f7bff; }
+.dub-speech-head { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #ff3048; border-radius: 2px; }
+.dub-buttons { display: grid; gap: 10px; justify-items: center; }
+.dub-mic-test { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+.dub-mic-test .dub-mic { grid-auto-flow: column; align-items: center; }
+.dub-mic-test .dub-mic i { height: 28px; }
+.dub-mic-choice {
+  max-width: 220px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 18%);
+  background: #221a30; color: #f4f0ff; font: inherit; font-size: 13px;
+}
 .dub-controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; justify-content: center; margin-top: 10px; }
 .dub-me { display: flex; align-items: end; gap: 6px; }
 .dub-mic { display: grid; gap: 4px; justify-items: center; font-size: 18px; }
@@ -6581,7 +6605,8 @@ html.calm body::before {
   width: 8px; height: 46px; border-radius: 4px; background: rgb(255 255 255 / 10%);
   background-image: linear-gradient(to top, #8ee6b4 calc(var(--level) * 100%), transparent 0);
 }
-.dub-stage { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: end; }
+.dub-stage { display: flex; gap: 16px; align-items: end; width: 100%; }
+.dub-stage .dub-screen { flex: 1; min-width: 0; }
 .dub-speaker { margin: 0; display: grid; justify-items: center; gap: 4px; animation: dub-in 300ms cubic-bezier(0.175, 0.885, 0.32, 1.275) both; }
 .dub-speaker figcaption { font-weight: 800; font-size: 16px; }
 @keyframes dub-in { from { transform: translateY(24px) scale(0.85); opacity: 0; } }
@@ -6590,7 +6615,56 @@ html.calm body::before {
   display: grid; justify-items: center; gap: 4px; padding: 10px 12px; border-radius: 16px; min-width: 120px;
   background: rgb(255 255 255 / 6%); border: 2px solid transparent; transition: border-color 160ms, transform 160ms;
 }
+.dub-take.is-playing { transform: translateY(-4px); background: rgb(255 255 255 / 14%); }
 .dub-take.is-mine { border-color: var(--accent, #ff7a59); }
 .dub-take.is-winner { border-color: #ffd23f; transform: translateY(-4px); box-shadow: 0 0 22px rgb(255 210 63 / 35%); }
 .dub-take-name { font-weight: 700; }
 .dub-take-actions { display: flex; gap: 6px; }
+
+/* The games keep to the room left under the tabs and the messages: nothing goes off the window. */
+.games-page {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.games-page > .games-switch {
+  flex: none;
+}
+
+.games-page > .panel {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.panel.game-lobby {
+  overflow: hidden auto;
+  justify-content: safe center;
+}
+
+.panel.game-lobby > * {
+  flex: none;
+}
+
+@media (max-height: 760px) {
+  .panel.game-lobby {
+    gap: 14px;
+  }
+
+  .panel.game-lobby .lobby-stage {
+    width: 240px;
+    height: 150px;
+  }
+
+  .dub-video {
+    max-height: 34vh;
+  }
+}
+
+.undo-pair {
+  display: inline-flex;
+  gap: 6px;
+}

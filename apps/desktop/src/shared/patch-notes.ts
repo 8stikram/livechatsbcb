@@ -3,6 +3,21 @@ export type PatchNote = { version: string; date: string; items: string[] };
 // Newest first, as they are shown. Publishing refuses a version that has no notes here.
 export const PATCH_NOTES: PatchNote[] = [
   {
+    version: '0.28.0',
+    date: '29 décembre 2026',
+    items: [
+      'Doublage : la vidéo est montrée une fois avec sa vraie voix avant de doubler, et « Voir l’original » la repasse',
+      'Doublage : la barre prend toute la largeur et monte avec la voix. Après ta prise, la tienne s’affiche dessous pour comparer',
+      'Doublage : si tu refais ta prise, tu gardes les deux et tu envoies la meilleure',
+      'Doublage : ta voix démarre pile avec l’image, et les voix trop basses sont remontées',
+      'Doublage : « Tester mon micro » dans le salon, choix du micro, et un message si on ne t’entend pas (la prise ne compte pas)',
+      'Doublage : l’image suit quand tu choisis le début du passage, et l’avancée de l’envoi s’affiche',
+      'Doublage : la vidéo est plus grande pendant l’écoute et le vote, et le temps pour doubler suit la longueur du passage',
+      'Jeux : plus rien ne dépasse de la fenêtre, et le bouton « Ouvrir » des cartes n’est plus coupé',
+      'Le message « Une autre app utilise déjà cette touche » peut se fermer',
+    ],
+  },
+  {
     version: '0.27.0',
     date: '22 décembre 2026',
     items: [

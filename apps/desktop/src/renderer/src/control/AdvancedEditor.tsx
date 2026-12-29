@@ -483,12 +483,14 @@ export const SceneBoard = ({
               Remettre à sa place
             </button>
           )}
+          <span className="undo-pair">
           <button type="button" className="pill quiet small" disabled={!scene.canUndo} onClick={scene.undo}>
             Annuler
           </button>
           <button type="button" className="pill quiet small" disabled={!scene.canRedo} onClick={scene.redo}>
             Rétablir
           </button>
+          </span>
         </div>
 
         {picking && <BackdropPicker backdrop={backdrop} onClose={() => setPicking(false)} onError={onError} />}
