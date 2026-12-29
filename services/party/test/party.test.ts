@@ -368,6 +368,8 @@ describe('party games', () => {
     expect(show.showTotal).toBe(2);
     expect(show.entries).toHaveLength(2);
     expect(show.entries[0]!.id).toBe(first.id);
+    // Both dubs can be downloaded ahead, without saying whose they are.
+    expect(show.preload).toHaveLength(2);
     await a.gameWhere((game) => game.phase === 'show' && game.showIndex === 2, 'second dub plays');
 
     const vote = await a.gameWhere((game) => game.phase === 'vote', 'vote');

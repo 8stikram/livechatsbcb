@@ -1599,6 +1599,7 @@ const Board = ({
   party,
   now,
   reactions,
+  upload,
   onClose,
   onAnswer,
 }: {
@@ -1606,6 +1607,7 @@ const Board = ({
   party: PartyView;
   now: number;
   reactions: GameReactionView[];
+  upload: AppState["upload"];
   onClose: () => void;
   onAnswer: (game: GameView) => void;
 }) => {
@@ -1627,7 +1629,8 @@ const Board = ({
         </div>
         <h2 id="game-title" className="game-top-title">
           {titleOf(game.kind)}
-          {game.rounds > 1 && game.phase !== "done" && (
+          {/* Doublage: how many videos are played is only known once they are in. */}
+          {game.rounds > 1 && game.phase !== "done" && !(game.kind === "dub" && game.phase === "collect") && (
             <span className="toy-tag">
               Manche {game.round} / {game.rounds}
             </span>
@@ -1694,7 +1697,7 @@ const Board = ({
             )}
           </div>
         ) : game.kind === "dub" && game.phase !== "done" ? (
-          <DubStep game={game} party={party} now={now} />
+          <DubStep game={game} party={party} now={now} upload={upload} />
         ) : game.phase === "collect" && game.kind === "guess" ? (
           <GuessWords game={game} now={now} />
         ) : game.phase === "reveal" && game.kind === "guess" ? (
@@ -1768,6 +1771,7 @@ const PartyGames = ({
           party={party}
           now={now}
           reactions={state.gameReactions}
+          upload={state.upload}
           onClose={() => setClosed(shown.id)}
           onAnswer={onAnswer}
         />
@@ -1815,10 +1819,10 @@ export const GamesScreen = (props: GamesProps) => {
     );
   }
   return (
-    <>
+    <div className="games-page">
       {switcher}
       <PartyGames {...props} />
-    </>
+    </div>
   );
 };
 

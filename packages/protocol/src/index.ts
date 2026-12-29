@@ -528,6 +528,8 @@ export const GameSchema = z.object({
   looks: z.record(z.string(), DubLookSchema).default({}),
   // Doublage: how many videos whoever runs the lobby wants played, picked at random among those sent. 0 is all of them.
   chosenRounds: z.number().int().default(0),
+  // Doublage: the dubs of this video already sent, downloaded ahead so that each one starts on time.
+  preload: z.array(GameFileSchema).default([]),
 });
 export type Game = z.infer<typeof GameSchema>;
 

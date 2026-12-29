@@ -503,12 +503,15 @@ export const App = () => {
             </button>
           </Banner>
         )}
-        {state.settings.cleanKey !== null && state.unavailableKeys.includes(state.settings.cleanKey) && (
+        {state.settings.cleanKey !== null && state.settings.cleanKey !== keyWarningSeen && state.unavailableKeys.includes(state.settings.cleanKey) && (
           <Banner className="is-error" testId="clean-key-taken">
             {/* One piece of text: the banner spreads its parts apart. */}
             <span>
               Une autre app utilise déjà <span className="mono">{keyLabel(state.settings.cleanKey)}</span>. Choisis une autre touche pour Arrêter dans Réglages, Raccourcis.
             </span>
+            <button type="button" className="pill quiet small" onClick={() => setKeyWarningSeen(state.settings.cleanKey)}>
+              Fermer
+            </button>
           </Banner>
         )}
         {ownBan !== null && ownBan > Date.now() && (

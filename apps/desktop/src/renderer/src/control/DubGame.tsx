@@ -1,9 +1,9 @@
-import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { DUB_LOOK_PARTS, MAX_DUB_CLIP_MS, type DubLook, type DubLookPart } from "@livechatsbcb/protocol";
-import type { GameSendResult, GameView, PartyView } from "../../../shared/ipc";
+import type { GameSendResult, GameView, PartyView, UploadView } from "../../../shared/ipc";
 import { DubCharacter, LOOK_NAMES } from "./DubCharacter";
-import { DubPlayback, findSpeech, loadTake, ORIGINAL_VOLUME, randomLook, SPEECH_STEP_MS, TakeRecorder } from "./dub";
+import { DubPlayback, findSpeech, loadTake, ORIGINAL_VOLUME, randomLook, seekTo, TakeRecorder, voiceSteps, type Take, type VoiceStep } from "./dub";
 import { GameSound } from "./game-sound";
 import { LibraryPicker } from "./LibraryPicker";
 import { errorMessage } from "./messages";
@@ -27,6 +27,100 @@ const sendError = (result: GameSendResult | { ok: false; error: string }): strin
 
 const seconds = (ms: number) => `${(ms / 1_000).toFixed(1).replace(".", ",")} s`;
 
+// ——— The microphone ———
+
+const MIC_KEY = "dub-mic";
+const chosenMic = (): string => window.localStorage.getItem(MIC_KEY) ?? "";
+
+// Only while it is needed: once the dub is sent, the microphone is let go.
+const useMicrophone = (on: boolean) => {
+  const [attempt, setAttempt] = useState(0);
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [level, setLevel] = useState(0);
+  const [refused, setRefused] = useState(false);
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [device, setDevice] = useState(chosenMic);
+  useEffect(() => {
+    if (!on) return;
+    let stopped = false;
+    setRefused(false);
+    let context: AudioContext | null = null;
+    let frame = 0;
+    let got: MediaStream | null = null;
+    void (async () => {
+      if (!(await window.liveChat.askMicrophone())) return setRefused(true);
+      const sound = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+      const usual = () => navigator.mediaDevices.getUserMedia({ audio: sound });
+      // The one chosen may have been unplugged since: the usual one, then.
+      got = await (device ? navigator.mediaDevices.getUserMedia({ audio: { ...sound, deviceId: { exact: device } } }).catch(usual) : usual());
+      if (stopped) return got.getTracks().forEach((track) => track.stop());
+      setStream(got);
+      const all = await navigator.mediaDevices.enumerateDevices();
+      if (stopped) return;
+      // Windows lists its « default » ones a second time.
+      setDevices(all.filter(({ kind, deviceId }) => kind === "audioinput" && deviceId !== "default" && deviceId !== "communications"));
+      context = new AudioContext();
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      context.createMediaStreamSource(got).connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      const tick = () => {
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (const value of data) sum += ((value - 128) / 128) ** 2;
+        setLevel(Math.min(1, Math.sqrt(sum / data.length) * 5));
+        frame = requestAnimationFrame(tick);
+      };
+      tick();
+    })().catch(() => {
+      if (!stopped) setRefused(true);
+    });
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(frame);
+      void context?.close().catch(() => {});
+      got?.getTracks().forEach((track) => track.stop());
+      setStream(null);
+      setLevel(0);
+    };
+  }, [on, attempt, device]);
+  const choose = (id: string) => {
+    window.localStorage.setItem(MIC_KEY, id);
+    setDevice(id);
+  };
+  return { stream, level, refused, devices, device, choose, retry: () => setAttempt((count) => count + 1) };
+};
+type Microphone = ReturnType<typeof useMicrophone>;
+
+const MicChoice = ({ mic, disabled = false }: { mic: Microphone; disabled?: boolean }) =>
+  mic.devices.length > 1 ? (
+    <select className="dub-mic-choice" aria-label="Quel micro" value={mic.device} disabled={disabled} onChange={(event) => mic.choose(event.target.value)}>
+      <option value="">Micro habituel</option>
+      {mic.devices.map(({ deviceId, label }, index) => (
+        <option key={deviceId} value={deviceId}>
+          {label || `Micro ${index + 1}`}
+        </option>
+      ))}
+    </select>
+  ) : null;
+
+const MicMeter = ({ level }: { level: number }) => (
+  <span className="dub-mic" style={{ "--level": level } as CSSProperties} title="Ton micro">
+    🎙️ <i />
+  </span>
+);
+
+const MicRefused = ({ mic }: { mic: Microphone }) => (
+  <div className="game-actions">
+    <p className="error" role="alert">
+      Pas de micro. Vérifie qu’il est branché et autorisé.
+    </p>
+    <button type="button" className="pill secondary" data-testid="dub-mic-retry" onClick={mic.retry}>
+      Réessayer
+    </button>
+  </div>
+);
+
 // ——— The character ———
 
 const PARTS = Object.keys(DUB_LOOK_PARTS) as DubLookPart[];
@@ -44,16 +138,25 @@ export const LookEditor = ({ game, me, compact = false }: { game: GameView; me: 
     }, 350);
     return () => window.clearTimeout(timer);
   }, [look, game.id]);
+  // Trying the microphone before the game: the character says it back, silently.
+  const [testing, setTesting] = useState(false);
+  const mic = useMicrophone(testing);
+  const [heard, setHeard] = useState(false);
+  useEffect(() => {
+    if (mic.level > 0.12) setHeard(true);
+  }, [mic.level]);
+  useEffect(() => setHeard(false), [testing, mic.device]);
   const turn = (part: DubLookPart, step: number) =>
     setLook((old) => ({ ...old, [part]: (old[part] + step + DUB_LOOK_PARTS[part]) % DUB_LOOK_PARTS[part] }));
   return (
     <div className={compact ? "dub-editor is-compact" : "dub-editor"} data-testid="dub-editor">
       <div className="dub-editor-stage">
-        <DubCharacter look={look} className={compact ? "" : "is-big"} />
+        <DubCharacter look={look} level={mic.level} className={compact ? "" : "is-big"} />
         <button type="button" className="pill primary small" data-testid="dub-random" onClick={() => setLook(randomLook())}>
           🎲 Au hasard
         </button>
       </div>
+      <div className="dub-editor-side">
       <ul className="dub-parts">
         {PARTS.map((part) => (
           <li key={part}>
@@ -68,6 +171,22 @@ export const LookEditor = ({ game, me, compact = false }: { game: GameView; me: 
           </li>
         ))}
       </ul>
+      <div className="dub-mic-test">
+        <button type="button" className="pill quiet small" aria-pressed={testing} data-testid="dub-mic-test" onClick={() => setTesting(!testing)}>
+          {testing ? "Arrêter le test" : "🎙️ Tester mon micro"}
+        </button>
+        {testing && <MicChoice mic={mic} />}
+        {testing && !mic.refused && (
+          <>
+            <MicMeter level={mic.level} />
+            <span className="hint" role="status">
+              {heard ? "On t’entend ✓" : "Dis quelque chose…"}
+            </span>
+          </>
+        )}
+      </div>
+      {testing && mic.refused && <MicRefused mic={mic} />}
+      </div>
     </div>
   );
 };
@@ -105,9 +224,11 @@ export const DubLobby = ({ game, me, joined }: { game: GameView; me: string; joi
 
 // ——— Choosing the video and its passage ———
 
-type Chosen = { ref: string; url: string; name: string };
+type Chosen = { ref: string; url: string; name: string; size: number };
+// Above this, sending may take most of the time there is.
+const HEAVY_BYTES = 60 * 1024 * 1024;
 
-const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chosen; onBack: () => void }) => {
+const PassagePicker = ({ game, chosen, upload, onBack }: { game: GameView; chosen: Chosen; upload: UploadView | null; onBack: () => void }) => {
   const video = useRef<HTMLVideoElement>(null);
   const { volume } = useContext(GameSound);
   const [totalMs, setTotalMs] = useState(0);
@@ -118,17 +239,27 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
   const length = Math.min(lengthMs, totalMs || lengthMs);
   const start = Math.min(startMs, Math.max(0, totalMs - length));
   const stopAt = useRef(0);
+  const [playing, setPlaying] = useState(false);
+  const [broken, setBroken] = useState(false);
 
-  const preview = () => {
+  // The picture follows the sliders: no need to play it to see where the passage starts.
+  const show = (ms: number) => {
+    stopAt.current = 0;
+    video.current?.pause();
+    if (video.current) video.current.currentTime = ms / 1_000;
+  };
+  const preview = async () => {
     const element = video.current;
     if (!element) return;
-    element.currentTime = start / 1_000;
+    if (playing) return element.pause();
     element.volume = 0.6 * volume;
+    await seekTo(element, start);
     stopAt.current = (start + length) / 1_000;
-    void element.play();
+    void element.play().catch(() => {});
   };
   const send = async () => {
     setSending(true);
+    video.current?.pause();
     setError(sendError(await window.liveChat.sendDubVideo(game.id, chosen.ref, start, length)));
     setSending(false);
   };
@@ -143,6 +274,9 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
           const total = Math.round(event.currentTarget.duration * 1_000);
           setTotalMs(Number.isFinite(total) ? total : MAX_DUB_CLIP_MS);
         }}
+        onError={() => setBroken(true)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
         onTimeUpdate={(event) => {
           if (stopAt.current && event.currentTarget.currentTime >= stopAt.current) {
             event.currentTarget.pause();
@@ -150,6 +284,7 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
           }
         }}
       />
+      <div className="dub-sliders">
       <label className="dub-slider">
         <span>
           Début : <strong className="mono">{seconds(start)}</strong>
@@ -162,7 +297,11 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
           value={start}
           aria-label="Début du passage"
           data-testid="dub-start"
-          onChange={(event) => setStartMs(Number(event.target.value))}
+          disabled={sending}
+          onChange={(event) => {
+            setStartMs(Number(event.target.value));
+            show(Number(event.target.value));
+          }}
         />
       </label>
       <label className="dub-slider">
@@ -176,18 +315,27 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
           step={500}
           value={length}
           aria-label="Durée du passage"
+          disabled={sending}
           onChange={(event) => setLengthMs(Number(event.target.value))}
         />
       </label>
+      </div>
+      {broken ? (
+        <p className="error" role="alert">
+          Cette vidéo ne se lit pas ici. Prends-en une autre, en MP4 par exemple.
+        </p>
+      ) : (
+        chosen.size > HEAVY_BYTES && <p className="hint">Grosse vidéo ({Math.round(chosen.size / 1_048_576)} Mo) : envoie-la vite, le trajet peut être long.</p>
+      )}
       <div className="game-actions">
-        <button type="button" className="pill quiet" onClick={preview}>
-          ▶ Voir le passage
+        <button type="button" className="pill quiet" disabled={sending || totalMs === 0} onClick={() => void preview()}>
+          {playing ? "■ Stop" : "▶ Voir le passage"}
         </button>
-        <button type="button" className="pill quiet" onClick={onBack}>
+        <button type="button" className="pill quiet" disabled={sending} onClick={onBack}>
           Autre vidéo
         </button>
-        <button type="button" className="toy-button" data-testid="dub-send-video" disabled={sending || totalMs === 0} onClick={() => void send()}>
-          {sending ? "Envoi…" : "Envoyer ce passage"}
+        <button type="button" className="toy-button" data-testid="dub-send-video" disabled={sending || broken || totalMs === 0} onClick={() => void send()}>
+          {sending ? `Envoi… ${upload ? `${Math.round(upload.percent)} %` : ""}` : "Envoyer ce passage"}
         </button>
       </div>
       {error && (
@@ -199,7 +347,7 @@ const PassagePicker = ({ game, chosen, onBack }: { game: GameView; chosen: Chose
   );
 };
 
-const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
+const DubCollect = ({ game, me, upload }: { game: GameView; me: string; upload: UploadView | null }) => {
   const [chosen, setChosen] = useState<Chosen | null>(null);
   const [library, setLibrary] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,7 +355,7 @@ const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
   const choose = async (from: "pc" | "library", id?: string) => {
     setError(null);
     const result = await window.liveChat.chooseDubVideo(from, id);
-    if (result.ok) setChosen({ ref: result.ref, url: result.url, name: result.name });
+    if (result.ok) setChosen({ ref: result.ref, url: result.url, name: result.name, size: result.size });
     else setError(sendError(result));
   };
   return (
@@ -218,7 +366,7 @@ const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
             Ta vidéo est envoyée ✓ Fais ton perso en attendant les autres.
           </p>
         ) : chosen ? (
-          <PassagePicker game={game} chosen={chosen} onBack={() => setChosen(null)} />
+          <PassagePicker key={chosen.ref} game={game} chosen={chosen} upload={upload} onBack={() => setChosen(null)} />
         ) : (
           <>
             <p className="game-ask">
@@ -241,7 +389,8 @@ const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
           </p>
         )}
       </div>
-      <LookEditor game={game} me={me} compact />
+      {/* One thing at a time: the character comes back once the video has left. */}
+      {(sent || !chosen) && <LookEditor game={game} me={me} compact />}
       {library &&
         createPortal(
           <LibraryPicker
@@ -260,63 +409,42 @@ const DubCollect = ({ game, me }: { game: GameView; me: string }) => {
 
 // ——— Dubbing ———
 
-// When people talk in the video: a line under it, with where the passage is now.
-const SpeechBar = ({ speech, progress }: { speech: boolean[] | null; progress: number }) => (
-  <div className="dub-speech" data-testid="dub-speech" aria-label="Quand ça parle dans la vidéo">
-    {speech?.map((on, index) => <i key={index} className={on ? "is-talk" : ""} />)}
-    <b className="dub-speech-head" style={{ left: `${Math.min(100, progress * 100)}%` }} />
-  </div>
-);
-
-// Only while it is needed: once the dub is sent, the microphone is let go.
-const useMicrophone = (on: boolean) => {
-  const [attempt, setAttempt] = useState(0);
-  const [stream, setStream] = useState<MediaStream | null>(null);
-  const [level, setLevel] = useState(0);
-  const [refused, setRefused] = useState(false);
-  useEffect(() => {
-    if (!on) return;
-    let stopped = false;
-    setRefused(false);
-    let context: AudioContext | null = null;
-    let frame = 0;
-    let got: MediaStream | null = null;
-    void (async () => {
-      if (!(await window.liveChat.askMicrophone())) return setRefused(true);
-      got = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      if (stopped) return got.getTracks().forEach((track) => track.stop());
-      setStream(got);
-      context = new AudioContext();
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 512;
-      context.createMediaStreamSource(got).connect(analyser);
-      const data = new Uint8Array(analyser.fftSize);
+// The voice of the video, as tall as it is loud, with where the passage is now. Under it, yours, to see whether they match.
+const RhythmBar = memo(
+  ({ voice, mine, video, clipStartMs, durationMs }: { voice: VoiceStep[] | null; mine: VoiceStep[] | null; video: RefObject<HTMLVideoElement | null>; clipStartMs: number; durationMs: number }) => {
+    const head = useRef<HTMLElement>(null);
+    // Read from the video itself, so that the line is exactly where the picture is.
+    useEffect(() => {
+      let frame = 0;
       const tick = () => {
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (const value of data) sum += ((value - 128) / 128) ** 2;
-        setLevel(Math.min(1, Math.sqrt(sum / data.length) * 5));
+        const at = video.current ? (video.current.currentTime * 1_000 - clipStartMs) / durationMs : 0;
+        if (head.current) head.current.style.left = `${Math.min(100, Math.max(0, at * 100))}%`;
         frame = requestAnimationFrame(tick);
       };
       tick();
-    })().catch(() => setRefused(true));
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(frame);
-      void context?.close().catch(() => {});
-      got?.getTracks().forEach((track) => track.stop());
-      setStream(null);
-      setLevel(0);
-    };
-  }, [on, attempt]);
-  return { stream, level, refused, retry: () => setAttempt((count) => count + 1) };
-};
+      return () => cancelAnimationFrame(frame);
+    }, [video, clipStartMs, durationMs]);
+    const row = (steps: VoiceStep[] | null, className: string) => (
+      <span className={`dub-voice ${className}`}>
+        {steps?.map(({ level, talk }, index) => <i key={index} className={talk ? "is-talk" : ""} style={{ height: `${Math.max(6, Math.round(level * 100))}%` }} />)}
+      </span>
+    );
+    return (
+      <div className="dub-speech" data-testid="dub-speech" role="img" aria-label="Quand ça parle dans la vidéo">
+        {row(voice, "is-theirs")}
+        {mine && row(mine, "is-yours")}
+        <b ref={head} className="dub-speech-head" />
+      </div>
+    );
+  },
+);
 
-type Take = { wav: Uint8Array; buffer: AudioBuffer };
 const TAKES_ALLOWED = 2;
 const COUNTDOWN = 3;
 // What was recorded leaves by itself when time is about to run out.
 const AUTO_SEND_BEFORE_MS = 3_000;
+
+const LISTEN_VOLUME = 0.8;
 
 const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number }) => {
   const video = game.entries[0];
@@ -324,91 +452,165 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
   const url = video?.files[0]?.url ?? null;
   const element = useRef<HTMLVideoElement>(null);
   const mic = useMicrophone(!sent);
-  const { volume } = useContext(GameSound);
+  const { volume, active } = useContext(GameSound);
   const recorder = useRef(new TakeRecorder());
   const playback = useRef(new DubPlayback());
-  const [speech, setSpeech] = useState<boolean[] | null>(null);
-  const [step, setStep] = useState<"idle" | "count" | "rec" | "done">("idle");
+  const timers = useRef<number[]>([]);
+  const [voice, setVoice] = useState<VoiceStep[] | null>(null);
+  // « watch » is the video as it is, « listen » is one of your takes over it.
+  const [step, setStep] = useState<"idle" | "watch" | "count" | "rec" | "listen">("idle");
   const [count, setCount] = useState(COUNTDOWN);
-  const [tries, setTries] = useState(0);
-  const [take, setTake] = useState<Take | null>(null);
-  const [startedAt, setStartedAt] = useState(0);
+  const [takes, setTakes] = useState<Take[]>([]);
+  const [picked, setPicked] = useState(0);
+  const [unheard, setUnheard] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const durationMs = video?.durationMs || MAX_DUB_CLIP_MS;
+  const [totalMs, setTotalMs] = useState(Infinity);
   const clipStartMs = video?.clipStartMs ?? 0;
+  // The passage a bot picked can be longer than its video.
+  const durationMs = Math.max(1_000, Math.min(video?.durationMs || MAX_DUB_CLIP_MS, totalMs - clipStartMs));
+  const take = takes[picked] ?? null;
+  const busy = step === "count" || step === "rec";
 
   useEffect(() => {
     if (!url) return;
     let stopped = false;
     void findSpeech(url, clipStartMs, durationMs)
-      .then((found) => !stopped && setSpeech(found))
-      .catch(() => !stopped && setSpeech(Array.from({ length: Math.ceil(durationMs / SPEECH_STEP_MS) }, () => false)));
+      .then((found) => !stopped && setVoice(found))
+      .catch(() => !stopped && setVoice(null));
     return () => {
       stopped = true;
     };
   }, [url, clipStartMs, durationMs]);
 
-  useEffect(() => () => playback.current.stop(), []);
+  // Time ran out in the middle of something: nothing goes on behind the next step.
+  useEffect(
+    () => () => {
+      timers.current.forEach((timer) => window.clearTimeout(timer));
+      playback.current.stop();
+      recorder.current.cancel();
+    },
+    [],
+  );
 
-  const record = () => {
-    if (!mic.stream || !element.current) return;
+  const [level, setLevel] = useState(0);
+  const watch = useCallback(() => {
+    setStep("watch");
+    void playback.current.play(element.current, clipStartMs, durationMs, null, () => {}, () => setStep("idle"), volume, LISTEN_VOLUME);
+  }, [clipStartMs, durationMs, volume]);
+  const pause = () => {
     playback.current.stop();
-    setTake(null);
+    setLevel(0);
+    setStep("idle");
+  };
+  const listen = (index: number) => {
+    const chosen = takes[index];
+    if (!chosen) return;
+    setPicked(index);
+    setStep("listen");
+    void playback.current.play(element.current, clipStartMs, durationMs, chosen.buffer, setLevel, () => {
+      setLevel(0);
+      setStep("idle");
+    }, volume);
+  };
+
+  // The video plays once by itself, with its voice: nobody dubs what they have not seen.
+  const loaded = totalMs !== Infinity;
+  const shown = useRef(false);
+  useEffect(() => {
+    if (!loaded || sent || shown.current || !active) return;
+    shown.current = true;
+    watch();
+  }, [loaded, sent, active, watch]);
+
+  const later = (ms: number, then: () => void) => timers.current.push(window.setTimeout(then, ms));
+  const record = () => {
+    const target = element.current;
+    if (!mic.stream || !target || busy) return;
+    playback.current.stop();
+    setLevel(0);
+    setUnheard(false);
+    setError(null);
+    recorder.current.open(mic.stream);
+    void seekTo(target, clipStartMs);
     setStep("count");
     setCount(COUNTDOWN);
-    let left = COUNTDOWN;
-    const tick = window.setInterval(() => {
-      left -= 1;
-      setCount(left);
-      if (left > 0) return;
-      window.clearInterval(tick);
-      const target = element.current!;
-      target.currentTime = clipStartMs / 1_000;
-      target.volume = ORIGINAL_VOLUME * volume;
-      recorder.current.start(mic.stream!);
-      void target.play();
-      setStartedAt(Date.now());
-      setStep("rec");
-      setTries((done) => done + 1);
-      window.setTimeout(() => {
-        target.pause();
-        void recorder.current.stop().then((made) => {
-          setTake(made);
-          setStep("done");
+    for (let second = 1; second < COUNTDOWN; second++) later(second * 1_000, () => setCount(COUNTDOWN - second));
+    later(COUNTDOWN * 1_000, () => {
+      target.volume = Math.min(1, ORIGINAL_VOLUME * volume);
+      void target
+        .play()
+        .catch(() => {})
+        .then(() => {
+          recorder.current.begin();
+          setStep("rec");
+          later(durationMs, () => {
+            target.pause();
+            const made = recorder.current.stop();
+            setStep("idle");
+            // Nothing was heard: it doesn't count as a try.
+            if (!made || made.silent) return setUnheard(true);
+            setTakes((old) => {
+              setPicked(old.length);
+              return [...old, made];
+            });
+          });
         });
-      }, durationMs);
-    }, 1_000);
+    });
   };
 
   const send = async () => {
     if (!take || sending) return;
     setSending(true);
-    playback.current.stop();
+    pause();
     setError(sendError(await window.liveChat.sendDubTake(game.id, take.wav)));
     setSending(false);
   };
 
   // Counting down, dubbing and sending must fit in what is left.
-  const tooShort = game.endsAt - now < COUNTDOWN * 1_000 + durationMs + 1_000;
+  const tooShort = game.endsAt - now < COUNTDOWN * 1_000 + durationMs + AUTO_SEND_BEFORE_MS;
   const late = game.endsAt - now <= AUTO_SEND_BEFORE_MS;
   useEffect(() => {
-    if (late && take && !sent) void send();
+    if (late && take && !sent && !busy) void send();
     // Only once time is about to run out.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [late, take]);
+  }, [late, take, busy]);
 
-  const [level, setLevel] = useState(0);
-  const progress = step === "rec" ? (now - startedAt) / durationMs : 0;
+  const mine = useMemo(() => (take ? voiceSteps(take.buffer, 0, durationMs) : null), [take, durationMs]);
   const look = game.looks[me];
+  const own = video?.mine ? " C’est ta vidéo." : "";
+  const ask = sent
+    ? `Ton doublage est envoyé ✓ On attend les autres (${game.doneCount} / ${game.players.length}).`
+    : step === "watch"
+      ? `Regarde bien, après c’est toi qui parles.${own}`
+      : step === "count"
+        ? "Prépare-toi…"
+        : step === "rec"
+          ? "À toi ! Parle quand la barre monte."
+          : take
+            ? "Garde la meilleure prise, puis envoie."
+            : `Double ce passage : parle quand la barre monte.${own}`;
 
   return (
     <div className="game-step dub-record">
-      <p className="game-ask">
-        {sent ? "Ton doublage est envoyé ✓ On attend les autres." : `Double ce passage${game.entries[0]?.mine ? " (c’est ta vidéo)" : ""} ! Parle quand la barre est allumée.`}
-      </p>
-      <div className="dub-screen">
-        {url ? <video ref={element} className="dub-video" src={url} playsInline /> : <p className="hint">La vidéo arrive…</p>}
+      <p className="game-ask">{ask}</p>
+      <div className={step === "rec" ? "dub-screen is-live" : "dub-screen"}>
+        {url ? (
+          <video
+            ref={element}
+            className="dub-video"
+            src={url}
+            playsInline
+            preload="auto"
+            onLoadedMetadata={(event) => {
+              const total = event.currentTarget.duration * 1_000;
+              setTotalMs(Number.isFinite(total) ? total : clipStartMs + MAX_DUB_CLIP_MS);
+            }}
+          />
+        ) : (
+          <p className="hint">La vidéo arrive…</p>
+        )}
+        {step === "watch" && <span className="dub-original">Version originale</span>}
         {step === "count" && (
           <span className="dub-count" key={count} data-testid="dub-count">
             {count}
@@ -416,59 +618,67 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
         )}
         {step === "rec" && <span className="dub-rec">● REC</span>}
       </div>
-      <SpeechBar speech={speech} progress={progress} />
+      <RhythmBar voice={voice} mine={busy ? null : mine} video={element} clipStartMs={clipStartMs} durationMs={durationMs} />
       {!sent && (
         <div className="dub-controls">
           <div className="dub-me">
             <DubCharacter look={look} level={step === "rec" ? mic.level : level} />
-            <span className="dub-mic" style={{ "--level": mic.level } as CSSProperties} title="Ton micro">
-              🎙️ <i />
-            </span>
+            <MicMeter level={mic.level} />
           </div>
-          {mic.refused ? (
-            <div className="game-actions">
-              <p className="error" role="alert">
-                Pas de micro. Vérifie qu’il est branché et autorisé.
-              </p>
-              <button type="button" className="pill secondary" data-testid="dub-mic-retry" onClick={mic.retry}>
-                Réessayer
-              </button>
-            </div>
-          ) : (
-            <div className="game-actions">
-              {step !== "done" && (
-                <button
-                  type="button"
-                  className="toy-button big"
-                  data-testid="dub-record"
-                  disabled={!mic.stream || !url || step !== "idle" || tooShort}
-                  onClick={record}
-                >
-                  🎙️ Enregistrer
-                </button>
-              )}
-              {step === "done" && take && (
-                <>
+          <div className="dub-buttons">
+            {takes.length > 0 && (
+              <div className="game-actions" role="group" aria-label="Tes prises">
+                {takes.map((_, index) => (
+                  <button
+                    key={index}
+                    type="button"
+                    className={picked === index ? "pill secondary small" : "pill quiet small"}
+                    aria-pressed={picked === index}
+                    data-testid="dub-take-choice"
+                    disabled={busy || sending}
+                    onClick={() => (step === "listen" && picked === index ? pause() : listen(index))}
+                  >
+                    {step === "listen" && picked === index ? "■" : "▶"} Prise {index + 1}
+                    {picked === index ? " ✓" : ""}
+                  </button>
+                ))}
+              </div>
+            )}
+            {mic.refused ? (
+              <MicRefused mic={mic} />
+            ) : (
+              <div className="game-actions">
+                {!busy && (
+                  <button type="button" className="pill quiet" disabled={!url || sending} onClick={() => (step === "watch" ? pause() : watch())}>
+                    {step === "watch" ? "■ Stop" : "▶ Voir l’original"}
+                  </button>
+                )}
+                {takes.length < TAKES_ALLOWED && !(takes.length > 0 && tooShort) && (
                   <button
                     type="button"
-                    className="pill quiet"
-                    onClick={() => void playback.current.play(element.current, clipStartMs, durationMs, take.buffer, setLevel, () => setLevel(0), volume)}
+                    className={takes.length === 0 ? "toy-button big" : "pill quiet"}
+                    data-testid={takes.length === 0 ? "dub-record" : "dub-retry"}
+                    disabled={!mic.stream || !url || busy || sending || tooShort}
+                    onClick={record}
                   >
-                    ▶ Réécouter
+                    {takes.length === 0 ? "🎙️ Enregistrer" : "🔁 Refaire (1 fois)"}
                   </button>
-                  {tries < TAKES_ALLOWED && !tooShort && (
-                    <button type="button" className="pill quiet" data-testid="dub-retry" onClick={record}>
-                      🔁 Refaire (1 fois)
-                    </button>
-                  )}
-                  <button type="button" className="toy-button" data-testid="dub-send-take" disabled={sending} onClick={() => void send()}>
-                    {sending ? "Envoi…" : "Envoyer"}
+                )}
+                {take && (
+                  <button type="button" className="toy-button" data-testid="dub-send-take" disabled={sending || busy} onClick={() => void send()}>
+                    {sending ? "Envoi…" : takes.length > 1 ? `Envoyer la prise ${picked + 1}` : "Envoyer"}
                   </button>
-                </>
-              )}
-            </div>
+                )}
+              </div>
+            )}
+            <MicChoice mic={mic} disabled={busy} />
+          </div>
+          {unheard && !busy && (
+            <p className="error" role="alert">
+              On ne t’entend pas. Vérifie ton micro et recommence : cette prise ne compte pas.
+            </p>
           )}
-          {step === "idle" && tooShort && !mic.refused && <p className="hint">Plus assez de temps pour doubler ce passage.</p>}
+          {!take && !busy && tooShort && !mic.refused && <p className="hint">Plus assez de temps pour doubler ce passage.</p>}
           {error && (
             <p className="error" role="alert">
               {error}
@@ -511,7 +721,13 @@ const useDubPlayer = (element: React.RefObject<HTMLVideoElement | null>, video: 
       setPlaying(null);
     }, volume);
   };
-  return { play, level, playing };
+  const stop = () => {
+    wanted.current = null;
+    playback.current.stop();
+    setLevel(0);
+    setPlaying(null);
+  };
+  return { play, stop, level, playing };
 };
 
 const DubShow = ({ game, party }: { game: GameView; party: PartyView }) => {
@@ -531,7 +747,9 @@ const DubShow = ({ game, party }: { game: GameView; party: PartyView }) => {
         Doublage {game.showIndex} / {game.showTotal}
       </p>
       <div className="dub-stage">
-        <div className="dub-screen">{video?.files[0]?.url && <video ref={element} className="dub-video" src={video.files[0].url} playsInline />}</div>
+        <div className="dub-screen">
+          {video?.files[0]?.url ? <video ref={element} className="dub-video" src={video.files[0].url} playsInline preload="auto" /> : <p className="hint">La vidéo arrive…</p>}
+        </div>
         {take && (
           <figure className="dub-speaker">
             <DubCharacter look={game.looks[take.ownerId ?? ""]} level={level} className="is-big" />
@@ -546,27 +764,20 @@ const DubShow = ({ game, party }: { game: GameView; party: PartyView }) => {
 const DubVote = ({ game, party }: { game: GameView; party: PartyView }) => {
   const [video, ...takes] = game.entries;
   const element = useRef<HTMLVideoElement>(null);
-  const { play, level, playing } = useDubPlayer(element, video);
+  const { play, stop, level, playing } = useDubPlayer(element, video);
   const shown = game.phase === "reveal";
   const best = Math.max(0, ...takes.map((take) => take.votes ?? 0));
-  const speaking = takes.find((take) => take.id === playing);
   return (
     <div className="game-step dub-vote">
-      <p className="game-ask">{shown ? "Résultat" : "Vote pour le meilleur doublage (pas le tien). Tu peux les réécouter."}</p>
+      <p className="game-ask">{shown ? (best > 0 ? "Et le meilleur doublage est…" : "Personne n’a voté !") : "Vote pour le meilleur doublage (pas le tien). Tu peux les réécouter."}</p>
       <div className="dub-stage">
         <div className="dub-screen">{video?.files[0]?.url && <video ref={element} className="dub-video" src={video.files[0].url} playsInline />}</div>
-        {speaking && (
-          <figure className="dub-speaker">
-            <DubCharacter look={game.looks[speaking.ownerId ?? ""]} level={level} className="is-big" />
-            <figcaption>{speaking.mine ? "Toi" : nameOf(party, game, speaking.ownerId)}</figcaption>
-          </figure>
-        )}
       </div>
       <ul className="dub-takes">
         {takes.map((take) => (
           <li
             key={take.id}
-            className={["dub-take", game.myChoice === take.ownerId ? "is-mine" : "", shown && best > 0 && take.votes === best ? "is-winner" : ""].filter(Boolean).join(" ")}
+            className={["dub-take", playing === take.id ? "is-playing" : "", game.myChoice === take.ownerId ? "is-mine" : "", shown && best > 0 && take.votes === best ? "is-winner" : ""].filter(Boolean).join(" ")}
             data-testid="dub-take"
           >
             <DubCharacter look={game.looks[take.ownerId ?? ""]} level={playing === take.id ? level : 0} />
@@ -577,8 +788,8 @@ const DubVote = ({ game, party }: { game: GameView; party: PartyView }) => {
               </span>
             )}
             <div className="dub-take-actions">
-              <button type="button" className="pill quiet small" disabled={!take.files[0]?.url} onClick={() => void play(take)}>
-                Écouter
+              <button type="button" className="pill quiet small" disabled={!take.files[0]?.url} onClick={() => (playing === take.id ? stop() : void play(take))}>
+                {playing === take.id ? "■ Stop" : "▶ Écouter"}
               </button>
               {!shown && !take.mine && (
                 <button
@@ -599,9 +810,9 @@ const DubVote = ({ game, party }: { game: GameView; party: PartyView }) => {
   );
 };
 
-export const DubStep = ({ game, party, now }: { game: GameView; party: PartyView; now: number }) => {
+export const DubStep = ({ game, party, now, upload }: { game: GameView; party: PartyView; now: number; upload: UploadView | null }) => {
   const me = party.memberId;
-  if (game.phase === "collect") return <DubCollect game={game} me={me} />;
+  if (game.phase === "collect") return <DubCollect game={game} me={me} upload={upload} />;
   if (game.phase === "write") return <DubRecord key={game.entries[0]?.id} game={game} me={me} now={now} />;
   if (game.phase === "show") return <DubShow game={game} party={party} />;
   return <DubVote game={game} party={party} />;

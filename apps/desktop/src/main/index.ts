@@ -276,7 +276,7 @@ function start(): void {
       gameFilesOf = game?.id ?? null;
     }
     if (!game) return;
-    const files = [...game.myPicture, ...game.entries.flatMap(({ files: entryFiles }) => entryFiles)];
+    const files = [...game.myPicture, ...game.entries.flatMap(({ files: entryFiles }) => entryFiles), ...game.preload];
     for (const file of files) {
       if (gameFiles.has(file.id)) continue;
       gameFiles.add(file.id);
@@ -2567,7 +2567,7 @@ function start(): void {
     const shown = registerMediaFile(path, contentType);
     const ref = randomUUID();
     dubVideos.set(ref, { path, name: basename(path), size: info.size, contentType, mediaId: shown.id });
-    return { ok: true, ref, url: shown.url, name: basename(path) };
+    return { ok: true, ref, url: shown.url, name: basename(path), size: info.size };
   });
 
   handle(IpcChannel.SendDubVideo, async (gameId: unknown, ref: unknown, clipStartMs: unknown, durationMs: unknown): Promise<GameSendResult> => {

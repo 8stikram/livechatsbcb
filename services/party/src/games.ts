@@ -117,12 +117,14 @@ const GUESS_MAX_WORDS = 40;
 
 const SECONDS: Record<"collect" | "write" | "reveal", Record<GameKind, number>> = {
   collect: { joke: 90, question: 90, who: 60, undercover: 45, guess: 60, dub: 120 },
-  // Doublage: a countdown, the take, maybe a second one, and the time to send it.
-  write: { joke: 90, question: 0, who: 0, undercover: 0, guess: 0, dub: 60 },
+  // Doublage: plus the length of the passage, a few times over (see nextVideo).
+  write: { joke: 90, question: 0, who: 0, undercover: 0, guess: 0, dub: 30 },
   // Plus a moment per answer, shown one after the other.
   reveal: { joke: 5, question: 4, who: 6, undercover: 5, guess: 4, dub: 5 },
 };
 // Doublage: each dub plays with this much room around it, the bots' passage, and at most this many videos.
+// Watching the passage once, dubbing it, listening to it, and dubbing it again.
+const DUB_PASSES = 4;
 const DUB_SHOW_MARGIN_MS = 2_500;
 const DUB_BOT_CLIP_MS = 10_000;
 const DUB_MAX_VIDEOS = 8;
@@ -975,6 +977,8 @@ const nextVideo = (game: StoredGame, now: number, scale: number): void => {
   game.showing = null;
   game.pile = [];
   enter(game, "write", now, scale);
+  const video = game.pool.find(({ id }) => id === next);
+  game.endsAt += DUB_PASSES * (video?.durationMs ?? MAX_DUB_CLIP_MS) * scale;
 };
 
 // Doublage: the next dub plays for everyone, then the vote, 30 s.
@@ -1389,6 +1393,7 @@ export const gameView = (game: StoredGame, memberId: string): Game => {
     showTotal: game.kind === "question" && game.phase === "write" ? game.pool.length : game.kind === "dub" && game.phase === "show" ? takesOf(game).length : 0,
     looks: game.kind === "dub" ? game.looks : {},
     chosenRounds: game.chosenRounds,
+    preload: game.kind === "dub" && (game.phase === "write" || game.phase === "show") ? takesOf(game).flatMap(({ files }) => files) : [],
     iAmDone: game.finished.includes(memberId),
     secret: game.kind === "guess" && game.phase === "write" && game.turn === memberId ? (game.pile[0] ?? null) : null,
   };

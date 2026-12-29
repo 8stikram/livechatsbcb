@@ -14,9 +14,23 @@ export const randomLook = (): DubLook =>
 
 // The moments people talk in the video's passage: loud enough, against the quiet of the rest.
 export const SPEECH_STEP_MS = 100;
-export const findSpeech = async (url: string, clipStartMs: number, durationMs: number): Promise<boolean[]> => {
-  const bytes = await (await fetch(url)).arrayBuffer();
+// How loud each step is (0 to 1), and whether someone talks then.
+export type VoiceStep = { level: number; talk: boolean };
+// Reading the sound of a video takes all of it in memory: not for the big ones, which are dubbed by ear.
+const MAX_READ_BYTES = 80 * 1024 * 1024;
+export const findSpeech = async (url: string, clipStartMs: number, durationMs: number): Promise<VoiceStep[] | null> => {
+  const response = await fetch(url);
+  if (Number(response.headers.get("content-length") ?? 0) > MAX_READ_BYTES) {
+    void response.body?.cancel();
+    return null;
+  }
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > MAX_READ_BYTES) return null;
   const decoded = await new OfflineAudioContext(1, 1, 16_000).decodeAudioData(bytes);
+  return voiceSteps(decoded, clipStartMs, durationMs);
+};
+
+export const voiceSteps = (decoded: AudioBuffer, clipStartMs: number, durationMs: number): VoiceStep[] => {
   const samples = decoded.getChannelData(0);
   const perStep = Math.max(1, Math.round((decoded.sampleRate * SPEECH_STEP_MS) / 1_000));
   const first = Math.round((clipStartMs / 1_000) * decoded.sampleRate);
@@ -30,28 +44,40 @@ export const findSpeech = async (url: string, clipStartMs: number, durationMs: n
     energy.push(to > from ? Math.sqrt(sum / (to - from)) : 0);
   }
   const loudest = Math.max(0, ...energy);
-  if (loudest === 0) return energy.map(() => false);
+  if (loudest === 0) return energy.map(() => ({ level: 0, talk: false }));
   const sorted = [...energy].sort((a, b) => a - b);
   const quiet = sorted[Math.floor(sorted.length * 0.2)] ?? 0;
   const line = Math.max(loudest * 0.18, quiet * 2.2);
   const loud = energy.map((value) => value >= line);
   // Short gaps between words stay one line, and lone blips are dropped.
-  return loud.map((on, index) => on || (loud[index - 1] === true && loud[index + 1] === true) || (loud[index - 1] === true && loud[index + 2] === true));
+  const talk = loud.map((on, index) => on || (loud[index - 1] === true && (loud[index + 1] === true || loud[index + 2] === true)));
+  return energy.map((value, index) => ({ level: value / loudest, talk: talk[index]! }));
 };
 
-// Records the microphone as plain samples, then makes a WAV of them.
+export type Take = { wav: Uint8Array; buffer: AudioBuffer; silent: boolean };
+
+// Under this, nobody was heard. Above, a shy voice is brought up to the level of the others, within reason.
+const SILENT_PEAK = 0.012;
+const WANTED_PEAK = 0.9;
+const MAX_GAIN = 8;
+
+// Records the microphone as plain samples, then makes a WAV of them. Everything is ready before the first word:
+// opened during the countdown, it only keeps what comes once the video really plays.
 export class TakeRecorder {
   private context: AudioContext | null = null;
   private node: ScriptProcessorNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private chunks: Float32Array[] = [];
+  private keeping = false;
 
-  start(stream: MediaStream): void {
-    this.chunks = [];
+  open(stream: MediaStream): void {
+    this.cancel();
     this.context = new AudioContext();
     this.source = this.context.createMediaStreamSource(stream);
-    this.node = this.context.createScriptProcessor(4096, 1, 1);
-    this.node.onaudioprocess = (event) => this.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+    this.node = this.context.createScriptProcessor(1024, 1, 1);
+    this.node.onaudioprocess = (event) => {
+      if (this.keeping) this.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+    };
     this.source.connect(this.node);
     // Nothing is heard: the node only needs to be pulled to run.
     const silent = this.context.createGain();
@@ -59,26 +85,44 @@ export class TakeRecorder {
     this.node.connect(silent).connect(this.context.destination);
   }
 
-  async stop(): Promise<{ wav: Uint8Array; buffer: AudioBuffer } | null> {
-    const context = this.context;
-    if (!context) return null;
+  begin(): void {
+    this.chunks = [];
+    this.keeping = true;
+  }
+
+  // Lets everything go, and keeps nothing.
+  cancel(): void {
+    this.keeping = false;
+    this.chunks = [];
     this.source?.disconnect();
     this.node?.disconnect();
-    const rate = context.sampleRate;
-    await context.close();
+    void this.context?.close().catch(() => {});
     this.context = null;
-    const length = this.chunks.reduce((total, chunk) => total + chunk.length, 0);
-    if (length === 0) return null;
+  }
+
+  stop(): Take | null {
+    const rate = this.context?.sampleRate;
+    const chunks = this.chunks;
+    this.cancel();
+    const length = chunks.reduce((total, chunk) => total + chunk.length, 0);
+    if (!rate || length === 0) return null;
     const samples = new Float32Array(length);
     let at = 0;
-    for (const chunk of this.chunks) {
+    for (const chunk of chunks) {
       samples.set(chunk, at);
       at += chunk.length;
     }
     const down = downsample(samples, rate, TAKE_RATE);
+    let peak = 0;
+    for (const value of down) peak = Math.max(peak, Math.abs(value));
+    const silent = peak < SILENT_PEAK;
+    if (!silent) {
+      const gain = Math.min(MAX_GAIN, WANTED_PEAK / peak);
+      for (let index = 0; index < down.length; index++) down[index] = down[index]! * gain;
+    }
     const buffer = new AudioBuffer({ length: down.length, sampleRate: TAKE_RATE, numberOfChannels: 1 });
     buffer.copyToChannel(down, 0);
-    return { wav: toWav(down, TAKE_RATE), buffer };
+    return { wav: toWav(down, TAKE_RATE), buffer, silent };
   }
 }
 
@@ -131,6 +175,18 @@ export const loadTake = (url: string): Promise<AudioBuffer> => {
   return found;
 };
 
+// Goes to a moment of the video, and waits until it is really there.
+export const seekTo = async (video: HTMLVideoElement, ms: number): Promise<void> => {
+  video.pause();
+  if (Math.abs(video.currentTime * 1_000 - ms) < 20 && video.readyState >= 2) return;
+  await new Promise<void>((resolve) => {
+    const done = () => resolve();
+    video.addEventListener("seeked", done, { once: true });
+    window.setTimeout(done, 600);
+    video.currentTime = ms / 1_000;
+  });
+};
+
 // Plays the passage of the video, its voice low, with a dub over it: and says how loud the dub is, for the character's mouth.
 export class DubPlayback {
   private context: AudioContext | null = null;
@@ -147,23 +203,22 @@ export class DubPlayback {
     onLevel: (level: number) => void,
     onEnd?: () => void,
     volume = 1,
+    original = ORIGINAL_VOLUME,
   ): Promise<void> {
     this.stop();
     const call = this.calls;
     if (video) {
-      video.pause();
-      video.volume = ORIGINAL_VOLUME * volume;
-      video.currentTime = clipStartMs / 1_000;
-      await new Promise<void>((resolve) => {
-        const done = () => resolve();
-        video.addEventListener("seeked", done, { once: true });
-        window.setTimeout(done, 600);
-      });
+      video.volume = Math.min(1, original * volume);
+      this.videoOf = video;
+      await seekTo(video, clipStartMs);
       // Stopped, or another one started, while the video was getting there.
       if (call !== this.calls) return;
     }
     const context = new AudioContext();
     this.context = context;
+    // The dub starts with the first picture that moves, not while the video is still getting going.
+    if (video) await video.play().catch(() => {});
+    if (call !== this.calls) return;
     if (take) {
       const analyser = context.createAnalyser();
       analyser.fftSize = 512;
@@ -184,12 +239,10 @@ export class DubPlayback {
       };
       tick();
     }
-    if (video) void video.play().catch(() => {});
     this.timer = window.setTimeout(() => {
       this.stop();
       onEnd?.();
     }, durationMs);
-    this.videoOf = video;
   }
 
   private videoOf: HTMLVideoElement | null = null;

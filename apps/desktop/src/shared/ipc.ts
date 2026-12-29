@@ -407,7 +407,7 @@ export type MelodyRoute = 'view' | 'act' | 'preview' | 'covers';
 export type MelodyCallResult = { ok: true; data: unknown } | { ok: false; error: ActionError };
 
 export type GameSendResult = ActionResult | { ok: false; error: 'too_large' | 'empty' | 'unsupported' };
-export type DubVideoChoice = { ok: true; ref: string; url: string; name: string } | { ok: false; error: 'cancelled' | 'not_found' | 'unsupported' | 'too_large' | 'empty' };
+export type DubVideoChoice = { ok: true; ref: string; url: string; name: string; size: number } | { ok: false; error: 'cancelled' | 'not_found' | 'unsupported' | 'too_large' | 'empty' };
 
 export type PickResult =
   | { ok: true; draft: DraftMedia }
