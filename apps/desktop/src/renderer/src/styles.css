@@ -6652,8 +6652,15 @@ html.calm body::before {
 /* Starting stays in reach, however long the lobby is. */
 .panel.game-lobby .lobby-actions {
   position: sticky;
-  bottom: 0;
+  bottom: -20px;
   z-index: 2;
+  align-self: stretch;
+  justify-content: center;
+  padding: 12px 0 20px;
+}
+
+.panel.game-lobby.world-coco .lobby-actions {
+  background: linear-gradient(transparent, #0f0a17 28%);
 }
 
 .dub-voiceless {

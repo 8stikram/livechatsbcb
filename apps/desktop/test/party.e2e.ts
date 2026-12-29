@@ -2326,13 +2326,14 @@ describe.skipIf(online)('party flow in the real app', () => {
     const talker = (await host.control.getByTestId('guess-secret').count()) === 1 ? host : guest;
     const listener = talker === host ? guest : host;
     await listener.control.getByTestId('game-turn').waitFor();
-    await picture(talker.control, 'guess-turn.png');
-    await widePictures(talker, 'guess-turn');
+    // The pictures come after: they take longer than a turn on a slow machine.
     const word = await talker.control.getByTestId('guess-secret').textContent();
     await talker.control.getByTestId('guess-found').click();
     await talker.control.getByTestId('guess-finder').first().click();
     await expect.poll(() => talker.control.getByTestId('guess-secret').textContent().catch(() => word)).not.toBe(word);
     await talker.control.locator('.game-faces .toy-face.is-me .toy-face-points').filter({ hasText: '1' }).waitFor();
+    await picture(talker.control, 'guess-turn.png');
+    await widePictures(talker, 'guess-turn');
 
     await host.control.getByRole('button', { name: 'Arrêter la partie' }).click();
     await host.control.getByRole('button', { name: 'Arrêter pour tous ?' }).click();
