@@ -329,7 +329,7 @@ const PassagePicker = ({ game, chosen, upload, onBack }: { game: GameView; chose
       )}
       <div className="game-actions">
         <button type="button" className="pill quiet" disabled={sending || totalMs === 0} onClick={() => void preview()}>
-          {playing ? "■ Stop" : "▶ Voir le passage"}
+          {playing ? "■︎ Stop" : "▶︎ Voir le passage"}
         </button>
         <button type="button" className="pill quiet" disabled={sending} onClick={onBack}>
           Autre vidéo
@@ -431,7 +431,7 @@ const RhythmBar = memo(
     );
     return (
       <div className="dub-speech" data-testid="dub-speech" role="img" aria-label="Quand ça parle dans la vidéo">
-        {row(voice, "is-theirs")}
+        {voice?.some(({ talk }) => talk) ? row(voice, "is-theirs") : <span className="dub-voiceless">Pas de voix repérée ici : à toi d’inventer</span>}
         {mine && row(mine, "is-yours")}
         <b ref={head} className="dub-speech-head" />
       </div>
@@ -638,7 +638,7 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
                     disabled={busy || sending}
                     onClick={() => (step === "listen" && picked === index ? pause() : listen(index))}
                   >
-                    {step === "listen" && picked === index ? "■" : "▶"} Prise {index + 1}
+                    {step === "listen" && picked === index ? "■︎" : "▶︎"} Prise {index + 1}
                     {picked === index ? " ✓" : ""}
                   </button>
                 ))}
@@ -650,7 +650,7 @@ const DubRecord = ({ game, me, now }: { game: GameView; me: string; now: number 
               <div className="game-actions">
                 {!busy && (
                   <button type="button" className="pill quiet" disabled={!url || sending} onClick={() => (step === "watch" ? pause() : watch())}>
-                    {step === "watch" ? "■ Stop" : "▶ Voir l’original"}
+                    {step === "watch" ? "■︎ Stop" : "▶︎ Voir l’original"}
                   </button>
                 )}
                 {takes.length < TAKES_ALLOWED && !(takes.length > 0 && tooShort) && (
@@ -789,7 +789,7 @@ const DubVote = ({ game, party }: { game: GameView; party: PartyView }) => {
             )}
             <div className="dub-take-actions">
               <button type="button" className="pill quiet small" disabled={!take.files[0]?.url} onClick={() => (playing === take.id ? stop() : void play(take))}>
-                {playing === take.id ? "■ Stop" : "▶ Écouter"}
+                {playing === take.id ? "■︎ Stop" : "▶︎ Écouter"}
               </button>
               {!shown && !take.mine && (
                 <button

@@ -34,6 +34,15 @@ jobs:
         if: always()
         working-directory: services/party
   app:
+    # Two halves at the same time: each one logs in first, then runs its own tests.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: jeux
+            tests: 'opens on the login screen|logs in through|asks which servers|enters the party of the server|plays Doublage|dresses '
+          - part: reste
+            tests: '^(?!.*(plays Doublage|dresses )).*$'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -47,11 +56,11 @@ jobs:
         shell: bash
         working-directory: apps/desktop
         env:
-          ONLY: ${{ inputs.only }}
+          ONLY: ${{ inputs.only || matrix.tests }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: app-pictures
+          name: app-pictures-${{ matrix.part }}
           include-hidden-files: true
           path: apps/desktop/test/.artifacts/
           retention-days: 3

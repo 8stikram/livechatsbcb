@@ -6649,18 +6649,93 @@ html.calm body::before {
   flex: none;
 }
 
-@media (max-height: 760px) {
+/* Starting stays in reach, however long the lobby is. */
+.panel.game-lobby .lobby-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+}
+
+.dub-voiceless {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.panel.world-coco .dub-voiceless {
+  color: #2a2036;
+}
+
+@media (max-height: 860px) {
   .panel.game-lobby {
     gap: 14px;
   }
 
   .panel.game-lobby .lobby-stage {
-    width: 240px;
-    height: 150px;
+    width: 200px;
+    height: 125px;
+  }
+
+  .panel.game-lobby .dub-parts {
+    grid-template-columns: repeat(2, auto);
+    column-gap: 20px;
+  }
+
+  .panel.game-lobby .dub-character.is-big {
+    width: 120px;
+    height: 136px;
+  }
+
+  .game-card {
+    min-height: 0;
+  }
+
+  .game-card-head {
+    aspect-ratio: 2 / 1;
+  }
+
+  .game-card-rule {
+    min-height: 0;
+  }
+
+  /* Doublage in a small window: the video on the left and what to do on the right, rather than everything tiny. */
+  .panel.game-main.has-host.world-coco {
+    padding-left: 27%;
+  }
+
+  .game-step.dub-record:has(.dub-controls),
+  .game-step.dub-vote {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 10px 16px;
+  }
+
+  .dub-record > .game-ask,
+  .dub-record > .dub-speech,
+  .dub-vote > .game-ask {
+    grid-column: 1 / -1;
+  }
+
+  .dub-record > .dub-controls {
+    grid-row: 2;
+    grid-column: 2;
+    margin: 0;
+  }
+
+  .dub-record .dub-character {
+    width: 64px;
+    height: 72px;
+  }
+
+  .dub-vote > .dub-takes {
+    margin: 0;
   }
 
   .dub-video {
-    max-height: 34vh;
+    max-height: 32vh;
   }
 }
 
